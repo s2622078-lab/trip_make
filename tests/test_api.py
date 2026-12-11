@@ -1,0 +1,307 @@
+"""End-to-end tests for FastAPI backend, SQLite persistence, EXIF geo, and collage."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import ExifTags, Image
+
+from backend.db import init_db
+from backend.main import app
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    init_db()
+    with TestClient(app) as tc:
+        yield tc
+
+
+def _make_jpeg_with_gps(lat_dms, lat_ref: str, lon_dms, lon_ref: str, dt: str) -> bytes:
+    img = Image.new("RGB", (320, 240), color=(30, 144, 255))
+    exif = Image.Exif()
+    exif[306] = dt
+    exif[ExifTags.Base.GPSInfo] = {
+        1: lat_ref,
+        2: lat_dms,
+        3: lon_ref,
+        4: lon_dms,
+    }
+    buf = BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def test_starts_empty_with_zero_mock_data(client: TestClient) -> None:
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/api/trips").json() == []
+    assert client.get("/api/visited-regions").json() == []
+    prefs = client.get("/api/prefectures").json()
+    assert len(prefs) == 47
+
+
+def test_trip_crud_date_patterns_and_cheapest_ranking(client: TestClient) -> None:
+    # 2026-09-01..2026-09-08 with 3 nights and must_include 2026-09-05:
+    # valid starts: 09-02..09-05 (4 patterns: 2-5, 3-6, 4-7, 5-8)
+    create_resp = client.post(
+        "/api/trips",
+        json={
+            "title": "秋の大阪ゆる旅",
+            "origin": "東京",
+            "destination": "大阪",
+            "start_window": "2026-09-01",
+            "end_window": "2026-09-08",
+            "nights": 3,
+            "must_include_date": "2026-09-05",
+            "budget": 50000,
+        },
+    )
+    assert create_resp.status_code == 201
+    trip = create_resp.json()
+    trip_id = trip["id"]
+
+    patterns = client.get(f"/api/trips/{trip_id}/date-patterns").json()
+    assert [(p["start_date"], p["end_date"]) for p in patterns] == [
+        ("2026-09-02", "2026-09-05"),
+        ("2026-09-03", "2026-09-06"),
+        ("2026-09-04", "2026-09-07"),
+        ("2026-09-05", "2026-09-08"),
+    ]
+    assert all(not p["has_price"] for p in patterns)
+    assert "google_flights" in patterns[0]["search_urls"]
+    assert "rakuten_travel" in patterns[0]["search_urls"]
+    assert "jalan" in patterns[0]["search_urls"]
+
+    # Record real prices for 2 patterns; cheaper one should rank first
+    r1 = client.put(
+        f"/api/trips/{trip_id}/date-candidates",
+        json={
+            "start_date": "2026-09-02",
+            "end_date": "2026-09-05",
+            "transport_cost": 18000,
+            "lodging_cost": 15000,
+            "memo": "LCC+ホステル",
+        },
+    )
+    assert r1.status_code == 200
+
+    r2 = client.put(
+        f"/api/trips/{trip_id}/date-candidates",
+        json={
+            "start_date": "2026-09-04",
+            "end_date": "2026-09-07",
+            "transport_cost": 11000,
+            "lodging_cost": 12000,
+            "memo": "夜行バス+ゲストハウス",
+        },
+    )
+    assert r2.status_code == 200
+
+    ranked = client.get(f"/api/trips/{trip_id}/date-patterns").json()
+    assert ranked[0]["start_date"] == "2026-09-04"
+    assert ranked[0]["total_cost"] == 23000
+    assert ranked[1]["start_date"] == "2026-09-02"
+    assert ranked[1]["total_cost"] == 33000
+    assert ranked[2]["has_price"] is False
+
+    # Confirm cheapest start date
+    patch_resp = client.patch(
+        f"/api/trips/{trip_id}", json={"confirmed_start_date": "2026-09-04"}
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["confirmed_start_date"] == "2026-09-04"
+
+    # Without must_include_date, 09-01..09-08 with 3 nights gives 5 patterns
+    clear_resp = client.patch(
+        f"/api/trips/{trip_id}", json={"clear_must_include_date": True}
+    )
+    assert clear_resp.status_code == 200
+    assert len(client.get(f"/api/trips/{trip_id}/date-patterns").json()) == 5
+
+    # Delete trip
+    assert client.delete(f"/api/trips/{trip_id}").status_code == 204
+    assert client.get(f"/api/trips/{trip_id}").status_code == 404
+
+
+def test_bookings_parser_wish_items_and_budget_summary(client: TestClient) -> None:
+    trip = client.post(
+        "/api/trips",
+        json={
+            "title": "福岡グルメ旅",
+            "origin": "東京",
+            "destination": "福岡",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-10",
+            "nights": 2,
+            "confirmed_start_date": "2026-10-02",
+            "budget": 40000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    # Parse booking email
+    parsed_b = client.post(
+        "/api/bookings/parse",
+        json={
+            "text": (
+                "ホテル名: 博多ゲストハウス〇〇\n"
+                "チェックイン: 2026/10/02\n"
+                "合計: ¥8,400\n"
+                "https://travel.rakuten.co.jp/HOTEL/12345/"
+            )
+        },
+    ).json()
+    assert parsed_b["type"] == "宿"
+    assert parsed_b["title"] == "博多ゲストハウス〇〇"
+    assert parsed_b["cost"] == 8400
+    assert parsed_b["date"] == "2026-10-02"
+    assert "rakuten.co.jp" in parsed_b["booking_url"]
+
+    # Create booking on day 1
+    b_resp = client.post(
+        f"/api/trips/{tid}/bookings",
+        json={
+            "type": parsed_b["type"],
+            "title": parsed_b["title"],
+            "cost": parsed_b["cost"],
+            "booking_url": parsed_b["booking_url"],
+            "date": parsed_b["date"],
+            "day_number": 1,
+        },
+    )
+    assert b_resp.status_code == 201
+
+    # Parse wish share URL
+    parsed_w = client.post(
+        "/api/wish-items/parse-url",
+        json={"text": "大濠公園 福岡県 https://maps.app.goo.gl/abcdef"},
+    ).json()
+    assert "大濠公園" in parsed_w["name"]
+    assert parsed_w["url"] == "https://maps.app.goo.gl/abcdef"
+    assert parsed_w["area"] == "福岡県"
+
+    # Create 3 wish items in distinct areas on day 1 -> triggers area_warning
+    for idx, (name, area, cost) in enumerate(
+        [("スポットA", "博多", 1200), ("スポットB", "天神", 800), ("スポットC", "糸島", 1500)]
+    ):
+        w = client.post(
+            f"/api/trips/{tid}/wish-items",
+            json={
+                "category": "場所",
+                "name": name,
+                "area": area,
+                "budget_tier": "安い",
+                "estimated_cost": cost,
+                "assigned_day": 1,
+            },
+        )
+        assert w.status_code == 201
+
+    # Unassigned wish item
+    w_unassigned = client.post(
+        f"/api/trips/{tid}/wish-items",
+        json={
+            "category": "食",
+            "name": "もつ鍋",
+            "area": "博多",
+            "budget_tier": "高め",
+            "estimated_cost": 4000,
+        },
+    )
+    assert w_unassigned.status_code == 201
+
+    summary = client.get(f"/api/trips/{tid}/summary").json()
+    assert summary["bookings_total"] == 8400
+    assert summary["planned_wish_total"] == 3500
+    assert summary["unassigned_wish_total"] == 4000
+    assert summary["total_estimated"] == 11900
+    assert summary["remaining"] == 28100
+    assert len(summary["days"]) == 3  # 2 nights -> 3 days
+    assert summary["days"][0]["subtotal"] == 11900
+    assert summary["days"][0]["area_warning"] is True
+
+
+def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -> None:
+    trip = client.post(
+        "/api/trips",
+        json={
+            "title": "東京散歩",
+            "origin": "横浜",
+            "destination": "東京",
+            "start_window": "2026-11-01",
+            "end_window": "2026-11-05",
+            "nights": 1,
+            "budget": 15000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    # Tokyo Station coords ~ 35.6812 N, 139.7671 E
+    jpeg_bytes = _make_jpeg_with_gps(
+        lat_dms=(Fraction(35, 1), Fraction(40, 1), Fraction(5232, 100)),
+        lat_ref="N",
+        lon_dms=(Fraction(139, 1), Fraction(46, 1), Fraction(156, 100)),
+        lon_ref="E",
+        dt="2026:11:02 10:15:00",
+    )
+
+    up_resp = client.post(
+        f"/api/trips/{tid}/photos",
+        data={"day_number": "1"},
+        files={"file": ("tokyo.jpg", jpeg_bytes, "image/jpeg")},
+    )
+    assert up_resp.status_code == 201
+    photo = up_resp.json()
+    assert photo["detected_region_code"] == "JP-13"
+    assert photo["detected_region_name"] == "東京都"
+    assert photo["taken_at"] == "2026-11-02 10:15:00"
+    assert photo["auto_marked_region"]["region_code"] == "JP-13"
+    assert photo["auto_marked_region"]["source"] == "exif"
+
+    # Visited regions now includes JP-13 from EXIF
+    visited = client.get(f"/api/visited-regions?trip_id={tid}").json()
+    assert len(visited) == 1
+    assert visited[0]["region_code"] == "JP-13"
+
+    # Served uploaded image returns 200
+    img_resp = client.get(photo["image_url"])
+    assert img_resp.status_code == 200
+
+    # Generate all 3 collage templates
+    expected_sizes = {
+        "grid": (1080, 1080),
+        "polaroid": (1080, 1350),
+        "magazine": (1080, 1350),
+    }
+    for tpl, size in expected_sizes.items():
+        col_resp = client.post(
+            f"/api/trips/{tid}/collage",
+            json={
+                "photo_ids": [photo["id"]],
+                "template": tpl,
+                "theme": "cream",
+                "title": "東京散歩メモリー",
+                "subtitle": "2026.11",
+            },
+        )
+        assert col_resp.status_code == 200
+        assert col_resp.headers["content-type"] == "image/png"
+        with Image.open(BytesIO(col_resp.content)) as out_img:
+            assert out_img.size == size
+
+    # Manual visited region add & delete
+    man_resp = client.post(
+        "/api/visited-regions", json={"region_code": "JP-14", "trip_id": tid}
+    )
+    assert man_resp.status_code == 201
+    man_reg = man_resp.json()
+    assert man_reg["region_name"] == "神奈川県"
+    assert man_reg["source"] == "manual"
+
+    assert client.delete(f"/api/visited-regions/{man_reg['id']}").status_code == 204
+    assert client.delete(f"/api/photos/{photo['id']}").status_code == 204

@@ -1,0 +1,291 @@
+"""Pydantic v2 schemas for API requests and responses."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+
+WishCategory = Literal["場所", "食", "体験", "宿"]
+BudgetTier = Literal["無料", "安い", "高め"]
+BookingType = Literal["飛行機", "新幹線", "宿", "食事", "その他"]
+RegionSource = Literal["exif", "manual"]
+CollageTemplate = Literal["grid", "polaroid", "magazine"]
+CollageTheme = Literal["light", "cream", "dark"]
+
+
+# --- Trips ---
+
+
+class TripBase(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    origin: str = Field(default="", max_length=100)
+    destination: str = Field(default="", max_length=100)
+    start_window: dt.date
+    end_window: dt.date
+    nights: int = Field(ge=1, le=60)
+    must_include_date: Optional[dt.date] = None
+    confirmed_start_date: Optional[dt.date] = None
+    budget: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "TripBase":
+        if self.end_window < self.start_window:
+            raise ValueError("end_window must be on or after start_window")
+        if self.must_include_date is not None and not (
+            self.start_window <= self.must_include_date <= self.end_window
+        ):
+            raise ValueError("must_include_date must fall within start_window and end_window")
+        return self
+
+
+class TripCreate(TripBase):
+    pass
+
+
+class TripUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    origin: Optional[str] = Field(default=None, max_length=100)
+    destination: Optional[str] = Field(default=None, max_length=100)
+    start_window: Optional[dt.date] = None
+    end_window: Optional[dt.date] = None
+    nights: Optional[int] = Field(default=None, ge=1, le=60)
+    must_include_date: Optional[dt.date] = None
+    confirmed_start_date: Optional[dt.date] = None
+    budget: Optional[int] = Field(default=None, ge=0)
+    clear_must_include_date: bool = False
+    clear_confirmed_start_date: bool = False
+
+
+class TripResponse(BaseModel):
+    id: int
+    title: str
+    origin: str
+    destination: str
+    start_window: str
+    end_window: str
+    nights: int
+    must_include_date: Optional[str]
+    confirmed_start_date: Optional[str]
+    budget: int
+    created_at: str
+
+
+# --- Date Search & Candidates ---
+
+
+class DateCandidateUpsert(BaseModel):
+    start_date: dt.date
+    end_date: dt.date
+    transport_cost: Optional[int] = Field(default=None, ge=0)
+    lodging_cost: Optional[int] = Field(default=None, ge=0)
+    memo: str = Field(default="", max_length=500)
+
+
+class DateCandidateResponse(BaseModel):
+    id: int
+    trip_id: int
+    start_date: str
+    end_date: str
+    transport_cost: Optional[int]
+    lodging_cost: Optional[int]
+    memo: str
+
+
+class DatePatternResponse(BaseModel):
+    start_date: str
+    end_date: str
+    nights: int
+    transport_cost: Optional[int] = None
+    lodging_cost: Optional[int] = None
+    total_cost: Optional[int] = None
+    has_price: bool = False
+    memo: str = ""
+    is_confirmed: bool = False
+    search_urls: dict[str, str]
+
+
+# --- Wish Items ---
+
+
+class WishItemCreate(BaseModel):
+    category: WishCategory = "場所"
+    name: str = Field(min_length=1, max_length=200)
+    area: str = Field(default="", max_length=100)
+    budget_tier: BudgetTier = "安い"
+    url: str = Field(default="", max_length=2000)
+    estimated_cost: int = Field(default=0, ge=0)
+    assigned_day: Optional[int] = Field(default=None, ge=1, le=61)
+    memo: str = Field(default="", max_length=1000)
+
+
+class WishItemUpdate(BaseModel):
+    category: Optional[WishCategory] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    area: Optional[str] = Field(default=None, max_length=100)
+    budget_tier: Optional[BudgetTier] = None
+    url: Optional[str] = Field(default=None, max_length=2000)
+    estimated_cost: Optional[int] = Field(default=None, ge=0)
+    assigned_day: Optional[int] = Field(default=None, ge=1, le=61)
+    clear_assigned_day: bool = False
+    memo: Optional[str] = Field(default=None, max_length=1000)
+
+
+class WishItemResponse(BaseModel):
+    id: int
+    trip_id: int
+    category: str
+    name: str
+    area: str
+    budget_tier: str
+    url: str
+    estimated_cost: int
+    assigned_day: Optional[int]
+    memo: str
+    created_at: str
+
+
+class WishUrlParseRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+
+class WishUrlParseResponse(BaseModel):
+    name: str
+    url: str
+    area: str
+
+
+# --- Bookings ---
+
+
+class BookingCreate(BaseModel):
+    type: BookingType = "その他"
+    title: str = Field(min_length=1, max_length=200)
+    cost: int = Field(default=0, ge=0)
+    booking_url: str = Field(default="", max_length=2000)
+    memo: str = Field(default="", max_length=1000)
+    date: Optional[dt.date] = None
+    day_number: Optional[int] = Field(default=None, ge=1, le=61)
+
+
+class BookingUpdate(BaseModel):
+    type: Optional[BookingType] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    cost: Optional[int] = Field(default=None, ge=0)
+    booking_url: Optional[str] = Field(default=None, max_length=2000)
+    memo: Optional[str] = Field(default=None, max_length=1000)
+    date: Optional[dt.date] = None
+    day_number: Optional[int] = Field(default=None, ge=1, le=61)
+    clear_date: bool = False
+    clear_day_number: bool = False
+
+
+class BookingResponse(BaseModel):
+    id: int
+    trip_id: int
+    type: str
+    title: str
+    cost: int
+    booking_url: str
+    memo: str
+    date: Optional[str]
+    day_number: Optional[int]
+    created_at: str
+
+
+class BookingParseRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+class BookingParseResponse(BaseModel):
+    type: BookingType
+    title: str
+    cost: Optional[int] = None
+    booking_url: str = ""
+    date: Optional[str] = None
+    memo: str = ""
+
+
+# --- Photos & Collage ---
+
+
+class VisitedRegionInfo(BaseModel):
+    region_code: str
+    region_name: str
+    source: RegionSource
+
+
+class PhotoResponse(BaseModel):
+    id: int
+    trip_id: int
+    day_number: Optional[int]
+    file_path: str
+    image_url: str
+    original_filename: str
+    latitude: Optional[float]
+    longitude: Optional[float]
+    taken_at: Optional[str]
+    detected_region_code: Optional[str]
+    detected_region_name: Optional[str] = None
+    created_at: str
+    auto_marked_region: Optional[VisitedRegionInfo] = None
+
+
+class CollageRequest(BaseModel):
+    photo_ids: list[int] = Field(default_factory=list)
+    template: CollageTemplate = "grid"
+    theme: CollageTheme = "cream"
+    title: str = Field(default="", max_length=100)
+    subtitle: str = Field(default="", max_length=150)
+
+
+# --- Regions ---
+
+
+class PrefectureResponse(BaseModel):
+    code: str
+    name: str
+    region_group: str
+    lat: float
+    lon: float
+
+
+class VisitedRegionCreate(BaseModel):
+    region_code: str = Field(min_length=1, max_length=16)
+    trip_id: Optional[int] = None
+
+
+class VisitedRegionResponse(BaseModel):
+    id: int
+    user_id: str
+    region_code: str
+    region_name: str
+    trip_id: Optional[int]
+    source: str
+    created_at: str
+
+
+# --- Budget Summary ---
+
+
+class DaySummary(BaseModel):
+    day_number: int
+    date: Optional[str] = None
+    bookings_cost: int
+    wish_cost: int
+    subtotal: int
+    areas: list[str]
+    area_warning: bool
+
+
+class BudgetSummaryResponse(BaseModel):
+    trip_id: int
+    budget: int
+    bookings_total: int
+    planned_wish_total: int
+    unassigned_wish_total: int
+    total_estimated: int
+    remaining: int
+    days: list[DaySummary]
