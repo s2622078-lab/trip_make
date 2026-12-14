@@ -227,7 +227,7 @@ def main() -> None:
         st.query_params.pop("trip", None)
 
     with st.sidebar:
-        with st.expander("新しい旅行を設定", expanded=selected_id is None):
+        with st.expander("新しい旅行を設定", expanded=False):
             _render_create_trip_form(client, "sidebar")
 
         st.divider()
@@ -286,8 +286,20 @@ def main() -> None:
         if trip is not None:
             _render_trip_hero(trip)
         else:
-            st.subheader("新しい旅行を作る")
-            _render_create_trip_form(client, "home_new_trip")
+            st.markdown(
+                """
+                <style>
+                  .st-key-home_new_trip_box [data-testid="stExpander"] summary p {
+                    font-size: 1.5rem !important;
+                    font-weight: 600 !important;
+                  }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            with st.container(key="home_new_trip_box"):
+                with st.expander("新しい旅行を作る", expanded=True):
+                    _render_create_trip_form(client, "home_new_trip")
         render_home_page(client, trip, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_PLAN:
         if trip is None:

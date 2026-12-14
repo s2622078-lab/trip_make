@@ -118,7 +118,7 @@ def test_home_navigation_buttons(isolated_api: TestClient) -> None:
 
     # Fresh session starts on the "新しい旅行を作る" screen (no trip auto-selected)
     assert "selected_trip_id" not in at.session_state
-    assert any("新しい旅行を作る" in s.value for s in at.subheader)
+    assert any(e.label == "新しい旅行を作る" for e in at.main.expander)
 
     # Sidebar lists past trips + status selector; clicking selects the trip
     assert "この条件で旅行を作成する" in [b.label for b in at.sidebar.button]
@@ -135,9 +135,22 @@ def test_home_navigation_buttons(isolated_api: TestClient) -> None:
     assert not at.exception
     assert isolated_api.get(f"/api/trips/{tid_init}").json()["status"] == "旅行中"
 
+    # When status is 旅行中, "ホームから消す" is not shown; when 完了済み, it clears Home's top trip without deleting it
+    assert all(b.key != "home_clear_completed_trip_btn" for b in at.button)
+
     at.sidebar.selectbox(key=f"sidebar_trip_status_{tid_init}").select("完了済み").run()
     assert not at.exception
     assert isolated_api.get(f"/api/trips/{tid_init}").json()["status"] == "完了済み"
+
+    at.button(key="home_clear_completed_trip_btn").click().run()
+    assert not at.exception
+    assert "selected_trip_id" not in at.session_state
+    assert any(e.label == "新しい旅行を作る" for e in at.main.expander)
+    assert len(isolated_api.get("/api/trips").json()) == 1
+
+    # Re-select the trip from the sidebar to continue navigation checks
+    at.button(key=f"sidebar_trip_btn_{tid_init}").click().run()
+    assert not at.exception
 
     # Jump buttons on Home navigate to each page and keep query_params in sync for reload
     at.button(key="home_go_plan_btn").click().run()

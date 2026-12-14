@@ -237,7 +237,19 @@ def render_home_page(
             except ApiClientError as exc:
                 st.error(str(exc))
 
-        _, status_col, edit_col, del_col = st.columns([1.8, 1.4, 1.0, 1.0])
+        if cur_status == "完了済み":
+            _, status_col, clear_col, edit_col, del_col = st.columns([1.0, 1.3, 0.6, 1.0, 1.0])
+            if clear_col.button(
+                "閉じる",
+                key="home_clear_completed_trip_btn",
+                use_container_width=True,
+            ):
+                st.session_state.pop("selected_trip_id", None)
+                st.query_params.pop("trip", None)
+                st.session_state["home_show_trip_edit"] = False
+                st.rerun()
+        else:
+            _, status_col, edit_col, del_col = st.columns([1.8, 1.4, 1.0, 1.0])
         status_col.selectbox(
             "旅行ステータス",
             options=status_options,
