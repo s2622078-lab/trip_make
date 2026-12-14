@@ -71,8 +71,8 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert at.sidebar.expander[0].label == "新しい旅行を設定"
 
     # Main Home area has 計画, Wish, and まとめ jump buttons
-    assert at.button(key="home_go_plan_btn").label == "🗂️ 計画"
-    assert at.button(key="home_go_wishlist_btn").label == "✨ Wish"
+    assert at.button(key="home_go_plan_btn").label == "計画"
+    assert at.button(key="home_go_wishlist_btn").label == "Wish"
     assert at.button(key="home_go_summary_btn").label == "まとめ一覧へ →"
 
     # Clicking 計画 jumps to the Plan page

@@ -55,17 +55,17 @@ def _render_day_column(
             dict.fromkeys(w["area"].strip() for w in day_wishes if w["area"].strip())
         ) or day_summary.get("areas", [])
         if ordered_areas:
-            st.caption("🧭 エリア動線: " + " → ".join(ordered_areas))
+            st.caption("エリア動線: " + " → ".join(ordered_areas))
         if day_summary.get("area_warning"):
             st.warning(
                 "この日に3つ以上のエリアが混在しています。移動が大変なら別日にずらすのもおすすめです。"
             )
         route_url = _build_day_route_url(trip, day_wishes)
         if route_url:
-            st.link_button("🗺️ Googleマップで動線を見る", route_url, use_container_width=True)
+            st.link_button("Googleマップで動線を見る", route_url, use_container_width=True)
 
         # Fixed slot: Today's Lodging
-        st.markdown("**🏨 今日の宿（固定枠）**")
+        st.markdown("**今日の宿（固定枠）**")
         lodging_bookings = [b for b in day_bookings if b["type"] == "宿"]
         lodging_wishes = [w for w in day_wishes if w["category"] == "宿"]
 
@@ -88,17 +88,17 @@ def _render_day_column(
         other_bookings = [b for b in day_bookings if b["type"] != "宿"]
 
         if other_bookings:
-            st.markdown("**🎫 この日の予約（交通・食事など）**")
+            st.markdown("**この日の予約（交通・食事など）**")
             for ob in other_bookings:
                 st.markdown(f"- **[{ob['type']}]** {ob['title']}（¥{ob['cost']:,}）")
 
-        st.markdown("**🍽️ 食事**")
+        st.markdown("**食事**")
         if not food_items:
             st.caption("まだ入っていません")
         for fw in food_items:
             _render_wish_card_in_day(client, fw, day_num, total_days)
 
-        st.markdown("**📍 行きたい場所・やること**")
+        st.markdown("**行きたい場所・やること**")
         if not spot_items:
             st.caption("まだ入っていません")
         for sw in spot_items:
@@ -121,7 +121,7 @@ def _render_day_column(
                     st.error(str(exc))
 
         # Day Album
-        with st.expander(f"📷 {day_num}日目のアルバム（{len(day_photos)}枚）", expanded=False):
+        with st.expander(f"{day_num}日目のアルバム（{len(day_photos)}枚）", expanded=False):
             uploaded = st.file_uploader(
                 f"{day_num}日目の写真をアップロード",
                 type=["jpg", "jpeg", "png", "webp"],
@@ -228,14 +228,14 @@ def render_itinerary_tab(
     unassigned = [w for w in wish_items if w["assigned_day"] is None]
     if on_navigate is not None:
         br_l, br_r = st.columns([3.2, 1.5])
-        br_l.caption(f"✨ Wishリストと連携中（未定: {len(unassigned)}件）")
+        br_l.caption(f"Wishリストと連携中（未定: {len(unassigned)}件）")
         if br_r.button(
-            "✨ Wishリストを開く →",
+            "Wishリストを開く →",
             key=f"itinerary_go_wish_{trip_id}",
             use_container_width=True,
         ):
             on_navigate("wishlist")
-    with st.expander(f"📦 未定ウィッシュリスト（{len(unassigned)}件）をまとめて日割りする", expanded=False):
+    with st.expander(f"未定ウィッシュリスト（{len(unassigned)}件）をまとめて日割りする", expanded=False):
         if not unassigned:
             st.caption("未定のウィッシュリストはありません。")
         else:

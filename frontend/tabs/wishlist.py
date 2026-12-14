@@ -30,13 +30,13 @@ def render_wishlist_tab(
         br_cap, br_flow, br_book = st.columns([2.4, 1.3, 1.3])
         br_cap.caption("計画（動線・予約）と双方向に連携しています")
         if br_flow.button(
-            "🧭 計画（動線）へ →",
+            "計画（動線）へ →",
             key="wish_go_plan_flow_btn",
             use_container_width=True,
         ):
             on_navigate("plan", plan_section="flow")
         if br_book.button(
-            "📋 予約へ →",
+            "予約へ →",
             key="wish_go_plan_bookings_btn",
             use_container_width=True,
         ):
@@ -156,7 +156,7 @@ def render_wishlist_tab(
 
     for area_name in sorted(grouped.keys(), key=lambda k: (k == "エリア未設定", k)):
         area_items = grouped[area_name]
-        st.markdown(f"### 📍 {area_name}（{len(area_items)}件）")
+        st.markdown(f"### {area_name}（{len(area_items)}件）")
         for it in area_items:
             tier_color = TIER_COLORS.get(it["budget_tier"], "#64748B")
             assigned_label = f"{it['assigned_day']}日目" if it["assigned_day"] else "未定"

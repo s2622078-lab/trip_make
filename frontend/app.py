@@ -21,7 +21,6 @@ PAGE_SUMMARY = "summary"
 
 st.set_page_config(
     page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
-    page_icon="🎒",
     layout="wide",
 )
 
@@ -173,7 +172,7 @@ def _render_trip_hero(trip: dict[str, Any]) -> None:
         <div class="trip-hero">
           <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
-            ✈️ {html.escape(route_txt)}　|　📅 {html.escape(date_txt)}　|　💰 総予算: ¥{trip['budget']:,}
+            {html.escape(route_txt)}　|　{html.escape(date_txt)}　|　総予算: ¥{trip['budget']:,}
           </div>
         </div>
         """,
@@ -232,7 +231,7 @@ def main() -> None:
             _render_create_trip_form(client, "sidebar")
 
         st.divider()
-        st.markdown("#### 📚 これまでの旅行の記録")
+        st.markdown("#### これまでの旅行の記録")
         if not trips:
             st.caption("まだ旅行の記録はありません。")
         else:
@@ -287,7 +286,7 @@ def main() -> None:
         if trip is not None:
             _render_trip_hero(trip)
         else:
-            st.subheader("✈️ 新しい旅行を作る")
+            st.subheader("新しい旅行を作る")
             _render_create_trip_form(client, "home_new_trip")
         render_home_page(client, trip, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_PLAN:
@@ -301,7 +300,7 @@ def main() -> None:
             _render_empty_subpage(client, "wish_onboarding")
         else:
             _render_trip_hero(trip)
-            _render_back_home_bar("✨ Wish", key_suffix="wishlist")
+            _render_back_home_bar("Wish", key_suffix="wishlist")
             render_wishlist_tab(client, trip, on_navigate=_navigate_to)
 
 

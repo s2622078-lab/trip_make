@@ -55,7 +55,7 @@ def render_summary_page(
 
     if editing_trip is None:
         h_left, h_right = st.columns([4, 1.2])
-        h_left.subheader("🗺️ まとめ")
+        h_left.subheader("まとめ")
         if h_right.button(
             "← ホームへ戻る", key="back_home_btn_summary_list", use_container_width=True
         ):
@@ -96,8 +96,8 @@ def render_summary_page(
                         else:
                             st.caption(f"{t['nights']}泊{t['nights'] + 1}日")
                     with c_meta:
-                        st.caption(f"📷 写真 {n_photos}枚　|　💰 予算 ¥{t['budget']:,}")
-                        st.caption(f"📍 訪問地域: {visited_txt}")
+                        st.caption(f"写真 {n_photos}枚　|　予算 ¥{t['budget']:,}")
+                        st.caption(f"訪問地域: {visited_txt}")
                     with c_btn:
                         if st.button(
                             "編集",
@@ -108,7 +108,7 @@ def render_summary_page(
                             on_navigate("summary", summary_trip_id=tid)
 
         st.divider()
-        st.subheader("🗾 行った場所の白地図（全旅行の累計）")
+        st.subheader("行った場所の白地図（全旅行の累計）")
         try:
             prefectures = client.list_prefectures()
             all_visited_map = client.list_visited_regions()
@@ -121,16 +121,16 @@ def render_summary_page(
     # Edit view for a specific trip
     e_id = editing_trip["id"]
     h_title, h_list, h_plan, h_home = st.columns([2.8, 1.2, 1.1, 1.1])
-    h_title.subheader(f"✏️ {format_trip_archive_label(editing_trip)} — まとめ編集")
+    h_title.subheader(f"{format_trip_archive_label(editing_trip)} — まとめ編集")
     if h_list.button("← 一覧に戻る", key="summary_back_to_list_btn", use_container_width=True):
         on_navigate("summary", clear_summary_trip=True)
-    if h_plan.button("🗂️ 計画へ", key="summary_edit_go_plan_btn", use_container_width=True):
+    if h_plan.button("計画へ", key="summary_edit_go_plan_btn", use_container_width=True):
         st.session_state["selected_trip_id"] = e_id
         on_navigate("plan")
     if h_home.button("← ホーム", key="back_home_btn_summary_edit", use_container_width=True):
         on_navigate("home")
 
-    with st.expander("📝 基本情報を編集（タイトル・目的地・確定日・予算）", expanded=False):
+    with st.expander("基本情報を編集（タイトル・目的地・確定日・予算）", expanded=False):
         with st.form(f"summary_edit_trip_meta_{e_id}"):
             fc1, fc2 = st.columns(2)
             ed_title = fc1.text_input("タイトル*", value=editing_trip["title"])
@@ -177,7 +177,7 @@ def render_summary_page(
                         st.error(str(exc))
 
         if st.button(
-            "🗑️ この旅行を削除",
+            "この旅行を削除",
             key=f"summary_delete_trip_btn_{e_id}",
             type="secondary",
             use_container_width=True,
@@ -252,14 +252,14 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
         ph_h1, ph_h2, ph_h3 = st.columns([2.2, 1.4, 1.2])
         ph_h1.markdown(f"**アップロード済み写真（{len(photos)}枚）**")
         if ph_h2.button(
-            f"🗑️ 選択を削除（{len(selected_photo_ids)}枚）",
+            f"選択を削除（{len(selected_photo_ids)}枚）",
             key=f"del_sel_photos_btn_{trip_id}",
             disabled=not selected_photo_ids,
             use_container_width=True,
         ):
             open_delete_photos_dialog(client, selected_photo_ids, trip_id)
         if ph_h3.button(
-            "🗑️ すべて削除",
+            "すべて削除",
             key=f"del_all_photos_btn_{trip_id}",
             use_container_width=True,
         ):
@@ -274,7 +274,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     st.image(img_bytes, use_container_width=True)
                     day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
                     loc_lbl = ph["detected_region_name"] or "位置情報なし"
-                    st.caption(f"{ph['original_filename']}\n{day_lbl} | 📍 {loc_lbl}")
+                    st.caption(f"{ph['original_filename']}\n{day_lbl} | {loc_lbl}")
                     if st.button("削除", key=f"del_photo_{ph['id']}", use_container_width=True):
                         client.delete_photo(ph["id"])
                         st.session_state.pop(f"sel_photo_{ph['id']}", None)

@@ -9,7 +9,7 @@ import streamlit as st
 from frontend.api_client import ApiClient, ApiClientError
 
 
-@st.dialog("⚠️ 旅行計画の削除確認")
+@st.dialog("旅行計画の削除確認")
 def open_delete_trip_dialog(
     client: ApiClient,
     trip: dict[str, Any],
@@ -48,7 +48,7 @@ def open_delete_trip_dialog(
         st.rerun()
 
 
-@st.dialog("⚠️ 写真の一括削除確認")
+@st.dialog("写真の一括削除確認")
 def open_delete_photos_dialog(
     client: ApiClient,
     photo_ids: list[int],

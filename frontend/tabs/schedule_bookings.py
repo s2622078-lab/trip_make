@@ -13,19 +13,19 @@ BOOKING_TYPES = ["飛行機", "新幹線", "宿", "食事", "その他"]
 
 BOOKING_CATEGORY_CONFIG: dict[str, dict[str, Any]] = {
     "transport": {
-        "label": "🚄 交通",
+        "label": "交通",
         "types": ["飛行機", "新幹線"],
         "display_labels": {"飛行機": "飛行機", "新幹線": "新幹線"},
         "placeholder": "例: 羽田→那覇 Peach MM501 / のぞみ15号",
     },
     "lodging": {
-        "label": "🏨 宿",
+        "label": "宿",
         "types": ["宿"],
         "display_labels": {"宿": "宿"},
         "placeholder": "例: ゲストハウス△△ / ホテル〇〇",
     },
     "food_activity": {
-        "label": "🍽️ 食事・アクティビティ",
+        "label": "食事・アクティビティ",
         "types": ["食事", "その他"],
         "display_labels": {"食事": "食事", "その他": "アクティビティ・その他"},
         "placeholder": "例: 〇〇食堂ディナー / 美ら海水族館チケット",
@@ -132,7 +132,7 @@ def render_date_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
     for idx, pat in enumerate(patterns):
         start_s = pat["start_date"]
         end_s = pat["end_date"]
-        badge = "👑 確定日程" if pat["is_confirmed"] else f"候補 #{idx + 1}"
+        badge = "確定日程" if pat["is_confirmed"] else f"候補 #{idx + 1}"
         price_label = (
             f"合計 ¥{pat['total_cost']:,}"
             if pat["has_price"] and pat["total_cost"] is not None

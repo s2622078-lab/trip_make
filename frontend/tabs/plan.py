@@ -27,12 +27,12 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
     has_lodging = "lodging" in cats
 
     with st.expander(
-        "💡 最安値の移動方法・宿 自動提案",
+        "最安値の移動方法・宿 自動提案",
         expanded=not (has_transport and has_lodging),
     ):
         with st.container(border=True):
             c1, c2, c3 = st.columns([1.4, 1.8, 1.2])
-            c1.metric("🏆 最安セット目安（移動＋宿）", f"¥{rec['cheapest_combo_total']:,}")
+            c1.metric("最安セット目安（移動＋宿）", f"¥{rec['cheapest_combo_total']:,}")
             dist_txt = f" | 直線距離 約{rec['distance_km']}km" if rec.get("distance_km") else ""
             c2.markdown(
                 f"**おすすめ日程:** `{rec['recommended_start_date']}` 〜 `{rec['recommended_end_date']}`\n\n"
@@ -53,9 +53,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
         col_tr, col_lo = st.columns(2, gap="medium")
 
         with col_tr:
-            st.markdown("#### 🚄 最安の移動方法")
+            st.markdown("#### 最安の移動方法")
             for idx, opt in enumerate(rec["transport_options"]):
-                badge = "🏆 最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
+                badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
                 with st.container(border=True):
                     st.markdown(f"**{badge} | {opt['mode']}**")
                     st.markdown(
@@ -91,9 +91,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             st.error(str(exc))
 
         with col_lo:
-            st.markdown("#### 🏨 最安の宿タイプ")
+            st.markdown("#### 最安の宿タイプ")
             for idx, opt in enumerate(rec["lodging_options"]):
-                badge = "🏆 最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
+                badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
                 with st.container(border=True):
                     st.markdown(f"**{badge} | {opt['style']}**")
                     st.markdown(
@@ -145,12 +145,12 @@ def render_plan_page(
     trip_id = trip["id"]
 
     h_left, h_wish, h_home, h_del = st.columns([2.4, 1.1, 1.1, 1.1])
-    h_left.subheader("🗂️ 計画")
-    if h_wish.button("✨ Wishへ →", key="plan_go_wish_btn", use_container_width=True):
+    h_left.subheader("計画")
+    if h_wish.button("Wishへ →", key="plan_go_wish_btn", use_container_width=True):
         on_navigate("wishlist")
     if h_home.button("← ホームへ戻る", key="back_home_btn_plan", use_container_width=True):
         on_navigate("home")
-    if h_del.button("🗑️ 旅行を削除", key=f"plan_delete_trip_btn_{trip_id}", use_container_width=True):
+    if h_del.button("旅行を削除", key=f"plan_delete_trip_btn_{trip_id}", use_container_width=True):
         open_delete_trip_dialog(client, trip, on_deleted=lambda: on_navigate("home"))
 
     # Real-time compact budget meter

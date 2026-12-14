@@ -32,7 +32,7 @@ def _render_summary_and_map_section(
         with st.container(border=True):
             h_left, h_right = st.columns([2.5, 1.5])
             with h_left:
-                st.markdown("### 🗺️ まとめ")
+                st.markdown("### まとめ")
             with h_right:
                 if st.button(
                     "まとめ一覧へ →",
@@ -91,7 +91,7 @@ def _render_summary_and_map_section(
                         st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
 
                     if photos:
-                        st.markdown("**📷 写真プレビュー**")
+                        st.markdown("**写真プレビュー**")
                         preview_photos = photos[:4]
                         p_cols = st.columns(2)
                         for idx, ph in enumerate(preview_photos):
@@ -104,7 +104,7 @@ def _render_summary_and_map_section(
 
     with col_map:
         with st.container(border=True):
-            st.markdown("### 🗾 白地図")
+            st.markdown("### 白地図")
             if trip is not None:
                 trip_id = trip["id"]
                 scope = st.radio(
@@ -126,7 +126,7 @@ def _render_trip_edit_panel(client: ApiClient, trip: dict[str, Any]) -> None:
     """Render an inline trip settings editor toggled by the Home edit button."""
     trip_id = trip["id"]
     with st.container(border=True):
-        st.markdown(f"**✏️ 「{trip['title']}」の編集**")
+        st.markdown(f"**「{trip['title']}」の編集**")
         with st.form(f"home_edit_trip_form_{trip_id}"):
             title = st.text_input("旅行タイトル*", value=trip["title"], key=f"home_ed_title_{trip_id}")
             c1, c2 = st.columns(2)
@@ -249,7 +249,7 @@ def render_home_page(
         )
 
         if edit_col.button(
-            "✏️ 旅行を編集",
+            "旅行を編集",
             key="home_edit_trip_btn",
             use_container_width=True,
         ):
@@ -259,7 +259,7 @@ def render_home_page(
             st.rerun()
 
         if del_col.button(
-            "🗑️ 旅行を削除",
+            "旅行を削除",
             key="home_delete_active_trip_btn",
             use_container_width=True,
         ):
@@ -307,7 +307,7 @@ def render_home_page(
     col_plan, col_wish = st.columns(2, gap="medium")
     with col_plan:
         if st.button(
-            "🗂️ 計画",
+            "計画",
             key="home_go_plan_btn",
             type="secondary",
             use_container_width=True,
@@ -316,7 +316,7 @@ def render_home_page(
 
     with col_wish:
         if st.button(
-            "✨ Wish",
+            "Wish",
             key="home_go_wishlist_btn",
             type="secondary",
             use_container_width=True,
