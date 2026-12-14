@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS trips (
     must_include_date TEXT,
     confirmed_start_date TEXT,
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
+    status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -138,3 +139,8 @@ def init_db() -> None:
     get_uploads_dir().mkdir(parents=True, exist_ok=True)
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+        if "status" not in cols:
+            conn.execute(
+                "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
+            )

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections import defaultdict
+from datetime import date
+from typing import Any, Callable
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
+from frontend.tabs.dialogs import open_delete_photos_dialog, open_delete_trip_dialog
 
 TEMPLATE_OPTIONS = {
     "grid": "グリッド（最大9枚・正方形）",
@@ -23,11 +26,176 @@ THEME_OPTIONS = {
 }
 
 
+def format_trip_short_date(trip: dict[str, Any]) -> str:
+    """Format trip start date as M/D (confirmed) or M/D〜 (window)."""
+    if trip.get("confirmed_start_date"):
+        d = date.fromisoformat(trip["confirmed_start_date"])
+        return f"{d.month}/{d.day}"
+    d = date.fromisoformat(trip["start_window"])
+    return f"{d.month}/{d.day}〜"
+
+
+def format_trip_archive_label(trip: dict[str, Any]) -> str:
+    """Format a trip archive entry like '9/3 山口'."""
+    date_str = format_trip_short_date(trip)
+    place = (trip.get("destination") or "").strip()
+    if place:
+        return f"{date_str} {place}"
+    return f"{date_str} {trip['title']}"
+
+
+def render_summary_page(
+    client: ApiClient,
+    trips: list[dict[str, Any]],
+    on_navigate: Callable[..., None],
+) -> None:
+    """Render the まとめ archive list ('9/3 山口 [編集]') or the selected trip's summary editor."""
+    editing_id = st.session_state.get("summary_editing_trip_id")
+    editing_trip = next((t for t in trips if t["id"] == editing_id), None)
+
+    if editing_trip is None:
+        h_left, h_right = st.columns([4, 1.2])
+        h_left.subheader("🗺️ まとめ")
+        if h_right.button(
+            "← ホームへ戻る", key="back_home_btn_summary_list", use_container_width=True
+        ):
+            on_navigate("home")
+
+        if not trips:
+            st.info("まだ旅行まとめはありません。ホームまたはサイドバーから旅行を作成しましょう。")
+        else:
+            st.caption("旅行ごとのまとめを選んで「編集」から写真・コラージュ・訪問地域を編集できます。")
+            try:
+                all_visited = client.list_visited_regions()
+            except ApiClientError as exc:
+                st.error(str(exc))
+                all_visited = []
+
+            regions_by_trip: dict[int, list[str]] = defaultdict(list)
+            for vr in all_visited:
+                if vr.get("trip_id") is not None:
+                    regions_by_trip[vr["trip_id"]].append(vr["region_name"])
+
+            for t in trips:
+                tid = t["id"]
+                label = format_trip_archive_label(t)
+                place = (t.get("destination") or "").strip()
+                try:
+                    n_photos = len(client.list_photos(tid))
+                except ApiClientError:
+                    n_photos = 0
+                visited_names = list(dict.fromkeys(regions_by_trip.get(tid, [])))
+                visited_txt = "・".join(visited_names) if visited_names else "未記録"
+
+                with st.container(border=True):
+                    c_title, c_meta, c_btn = st.columns([3.2, 2.2, 1.0])
+                    with c_title:
+                        st.markdown(f"#### {label}")
+                        if place and t["title"] != place:
+                            st.caption(f"{t['title']}（{t['nights']}泊{t['nights'] + 1}日）")
+                        else:
+                            st.caption(f"{t['nights']}泊{t['nights'] + 1}日")
+                    with c_meta:
+                        st.caption(f"📷 写真 {n_photos}枚　|　💰 予算 ¥{t['budget']:,}")
+                        st.caption(f"📍 訪問地域: {visited_txt}")
+                    with c_btn:
+                        if st.button(
+                            "編集",
+                            key=f"summary_edit_btn_{tid}",
+                            type="primary",
+                            use_container_width=True,
+                        ):
+                            on_navigate("summary", summary_trip_id=tid)
+
+        st.divider()
+        st.subheader("🗾 行った場所の白地図（全旅行の累計）")
+        try:
+            prefectures = client.list_prefectures()
+            all_visited_map = client.list_visited_regions()
+            map_html = render_japan_map_html(all_visited_map, prefectures)
+            components.html(map_html, height=690, scrolling=False)
+        except ApiClientError as exc:
+            st.error(str(exc))
+        return
+
+    # Edit view for a specific trip
+    e_id = editing_trip["id"]
+    h_title, h_list, h_plan, h_home = st.columns([2.8, 1.2, 1.1, 1.1])
+    h_title.subheader(f"✏️ {format_trip_archive_label(editing_trip)} — まとめ編集")
+    if h_list.button("← 一覧に戻る", key="summary_back_to_list_btn", use_container_width=True):
+        on_navigate("summary", clear_summary_trip=True)
+    if h_plan.button("🗂️ 計画へ", key="summary_edit_go_plan_btn", use_container_width=True):
+        st.session_state["selected_trip_id"] = e_id
+        on_navigate("plan")
+    if h_home.button("← ホーム", key="back_home_btn_summary_edit", use_container_width=True):
+        on_navigate("home")
+
+    with st.expander("📝 基本情報を編集（タイトル・目的地・確定日・予算）", expanded=False):
+        with st.form(f"summary_edit_trip_meta_{e_id}"):
+            fc1, fc2 = st.columns(2)
+            ed_title = fc1.text_input("タイトル*", value=editing_trip["title"])
+            ed_dest = fc2.text_input("目的地", value=editing_trip["destination"])
+
+            fc3, fc4, fc5 = st.columns([1.2, 1.2, 1])
+            use_conf = fc3.checkbox(
+                "確定日を設定",
+                value=editing_trip["confirmed_start_date"] is not None,
+                key=f"sum_use_conf_{e_id}",
+            )
+            conf_default = (
+                date.fromisoformat(editing_trip["confirmed_start_date"])
+                if editing_trip["confirmed_start_date"]
+                else date.fromisoformat(editing_trip["start_window"])
+            )
+            ed_conf = fc4.date_input("開始日", value=conf_default, key=f"sum_conf_d_{e_id}")
+            ed_budget = fc5.number_input(
+                "総予算 (円)",
+                min_value=0,
+                step=5000,
+                value=int(editing_trip["budget"]),
+                key=f"sum_budget_{e_id}",
+            )
+
+            if st.form_submit_button("基本情報を更新", type="primary"):
+                if not ed_title.strip():
+                    st.error("タイトルを入力してください。")
+                else:
+                    try:
+                        client.update_trip(
+                            e_id,
+                            {
+                                "title": ed_title.strip(),
+                                "destination": ed_dest.strip(),
+                                "budget": int(ed_budget),
+                                "confirmed_start_date": ed_conf.isoformat() if use_conf else None,
+                                "clear_confirmed_start_date": not use_conf,
+                            },
+                        )
+                        st.success("基本情報を更新しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+        if st.button(
+            "🗑️ この旅行を削除",
+            key=f"summary_delete_trip_btn_{e_id}",
+            type="secondary",
+            use_container_width=True,
+        ):
+            open_delete_trip_dialog(
+                client,
+                editing_trip,
+                on_deleted=lambda: on_navigate("summary", clear_summary_trip=True),
+            )
+
+    render_summary_tab(client, editing_trip)
+
+
 def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
     trip_id = trip["id"]
     total_days = int(trip["nights"]) + 1
 
-    st.subheader("1. 写真のアップロード（Exif位置情報から白地図を自動塗りつぶし）")
+    st.subheader("1. 写真のアップロード")
     day_options = [None] + list(range(1, total_days + 1))
 
     with st.container(border=True):
@@ -44,7 +212,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             accept_multiple_files=True,
             key=f"sum_uploader_{trip_id}",
         )
-        if st.button("アップロードしてExif解析", type="primary", key=f"sum_up_btn_{trip_id}"):
+        if st.button("写真をアップロード", type="primary", key=f"sum_up_btn_{trip_id}"):
             if not files:
                 st.warning("アップロードする写真を選択してください。")
             else:
@@ -78,11 +246,30 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
     if not photos:
         st.info("まだ写真がアップロードされていません。")
     else:
-        st.markdown(f"**アップロード済み写真（{len(photos)}枚）**")
+        selected_photo_ids = [
+            ph["id"] for ph in photos if st.session_state.get(f"sel_photo_{ph['id']}", False)
+        ]
+        ph_h1, ph_h2, ph_h3 = st.columns([2.2, 1.4, 1.2])
+        ph_h1.markdown(f"**アップロード済み写真（{len(photos)}枚）**")
+        if ph_h2.button(
+            f"🗑️ 選択を削除（{len(selected_photo_ids)}枚）",
+            key=f"del_sel_photos_btn_{trip_id}",
+            disabled=not selected_photo_ids,
+            use_container_width=True,
+        ):
+            open_delete_photos_dialog(client, selected_photo_ids, trip_id)
+        if ph_h3.button(
+            "🗑️ すべて削除",
+            key=f"del_all_photos_btn_{trip_id}",
+            use_container_width=True,
+        ):
+            open_delete_photos_dialog(client, [ph["id"] for ph in photos], trip_id)
+
         cols = st.columns(4)
         for idx, ph in enumerate(photos):
             with cols[idx % 4]:
                 with st.container(border=True):
+                    st.checkbox("選択", key=f"sel_photo_{ph['id']}")
                     img_bytes = client.fetch_photo_bytes(ph["image_url"])
                     st.image(img_bytes, use_container_width=True)
                     day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
@@ -90,6 +277,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     st.caption(f"{ph['original_filename']}\n{day_lbl} | 📍 {loc_lbl}")
                     if st.button("削除", key=f"del_photo_{ph['id']}", use_container_width=True):
                         client.delete_photo(ph["id"])
+                        st.session_state.pop(f"sel_photo_{ph['id']}", None)
                         st.rerun()
 
     st.divider()
@@ -173,6 +361,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
 
     try:
         prefectures = client.list_prefectures()
+        st.caption("写真をアップロードすると白地図が埋まるよ")
         scope = st.radio(
             "表示範囲",
             ["全旅行の累計", "この旅行のみ"],

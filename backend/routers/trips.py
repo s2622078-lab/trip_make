@@ -14,10 +14,12 @@ from backend.schemas import (
     DatePatternResponse,
     DaySummary,
     TripCreate,
+    TripRecommendationResponse,
     TripResponse,
     TripUpdate,
 )
 from backend.services.date_search import generate_date_patterns, merge_and_rank_patterns
+from backend.services.recommendations import build_trip_recommendations
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
 
@@ -47,9 +49,9 @@ def create_trip(payload: TripCreate):
             """
             INSERT INTO trips (
                 title, origin, destination, start_window, end_window,
-                nights, must_include_date, confirmed_start_date, budget
+                nights, must_include_date, confirmed_start_date, budget, status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.title.strip(),
@@ -61,6 +63,7 @@ def create_trip(payload: TripCreate):
                 payload.must_include_date.isoformat() if payload.must_include_date else None,
                 payload.confirmed_start_date.isoformat() if payload.confirmed_start_date else None,
                 payload.budget,
+                payload.status,
             ),
         )
         row = conn.execute("SELECT * FROM trips WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -118,7 +121,7 @@ def update_trip(trip_id: int, payload: TripUpdate):
             """
             UPDATE trips
             SET title = ?, origin = ?, destination = ?, start_window = ?, end_window = ?,
-                nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?
+                nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?
             WHERE id = ?
             """,
             (
@@ -131,6 +134,7 @@ def update_trip(trip_id: int, payload: TripUpdate):
                 must_date,
                 confirmed_start,
                 payload.budget if payload.budget is not None else existing["budget"],
+                payload.status if payload.status is not None else existing.get("status", "計画中"),
                 trip_id,
             ),
         )
@@ -285,4 +289,34 @@ def get_trip_summary(trip_id: int):
             total_estimated=total_estimated,
             remaining=remaining,
             days=days,
+        )
+
+
+@router.get("/{trip_id}/recommendations", response_model=TripRecommendationResponse)
+def get_trip_recommendations(trip_id: int):
+    with db_session() as conn:
+        trip = _get_trip_or_404(conn, trip_id)
+        date_candidates = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM date_candidates WHERE trip_id = ?", (trip_id,)
+            ).fetchall()
+        ]
+        wish_items = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM wish_items WHERE trip_id = ?", (trip_id,)
+            ).fetchall()
+        ]
+        bookings = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM bookings WHERE trip_id = ?", (trip_id,)
+            ).fetchall()
+        ]
+        return build_trip_recommendations(
+            trip=trip,
+            date_candidates=date_candidates,
+            wish_items=wish_items,
+            bookings=bookings,
         )

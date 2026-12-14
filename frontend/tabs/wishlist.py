@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Callable
 
 import streamlit as st
 
@@ -18,9 +18,29 @@ TIER_COLORS = {
 }
 
 
-def render_wishlist_tab(client: ApiClient, trip: dict[str, Any]) -> None:
+def render_wishlist_tab(
+    client: ApiClient,
+    trip: dict[str, Any],
+    on_navigate: Callable[..., None] | None = None,
+) -> None:
     trip_id = trip["id"]
     total_days = int(trip["nights"]) + 1
+
+    if on_navigate is not None:
+        br_cap, br_flow, br_book = st.columns([2.4, 1.3, 1.3])
+        br_cap.caption("計画（動線・予約）と双方向に連携しています")
+        if br_flow.button(
+            "🧭 計画（動線）へ →",
+            key="wish_go_plan_flow_btn",
+            use_container_width=True,
+        ):
+            on_navigate("plan", plan_section="flow")
+        if br_book.button(
+            "📋 予約へ →",
+            key="wish_go_plan_bookings_btn",
+            use_container_width=True,
+        ):
+            on_navigate("plan", plan_section="bookings")
 
     st.subheader("ウィッシュリスト（行きたい場所・食べたいもの）")
     st.caption("GoogleマップやSNSの共有テキスト・URLを貼り付けてサクッとストックし、エリア別に整理できます。")

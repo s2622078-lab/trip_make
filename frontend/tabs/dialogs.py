@@ -1,0 +1,80 @@
+"""Shared modal dialogs for confirmations."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import streamlit as st
+
+from frontend.api_client import ApiClient, ApiClientError
+
+
+@st.dialog("⚠️ 旅行計画の削除確認")
+def open_delete_trip_dialog(
+    client: ApiClient,
+    trip: dict[str, Any],
+    on_deleted: Callable[[], None],
+) -> None:
+    """Show a modal confirmation dialog before deleting a trip."""
+    tid = trip["id"]
+    st.warning(
+        f"「{trip['title']}」を削除すると、関連する予約・Wish・写真・白地図データもすべて削除され、元に戻せません。"
+    )
+    c_yes, c_no = st.columns(2)
+    if c_yes.button(
+        "はい、削除する",
+        key=f"modal_del_yes_{tid}",
+        type="primary",
+        use_container_width=True,
+    ):
+        try:
+            client.delete_trip(tid)
+            if st.session_state.get("selected_trip_id") == tid:
+                st.session_state.pop("selected_trip_id", None)
+                st.query_params.pop("trip", None)
+            if st.session_state.get("summary_editing_trip_id") == tid:
+                st.session_state.pop("summary_editing_trip_id", None)
+                st.query_params.pop("summary_trip", None)
+            st.toast("旅行計画を削除しました。")
+            on_deleted()
+        except ApiClientError as exc:
+            st.error(str(exc))
+
+    if c_no.button(
+        "キャンセル",
+        key=f"modal_del_no_{tid}",
+        use_container_width=True,
+    ):
+        st.rerun()
+
+
+@st.dialog("⚠️ 写真の一括削除確認")
+def open_delete_photos_dialog(
+    client: ApiClient,
+    photo_ids: list[int],
+    trip_id: int,
+) -> None:
+    """Show a modal confirmation dialog before bulk-deleting photos."""
+    st.warning(f"選択された {len(photo_ids)} 枚の写真を削除します。元に戻せません。")
+    c_yes, c_no = st.columns(2)
+    if c_yes.button(
+        "はい、まとめて削除する",
+        key=f"modal_del_photos_yes_{trip_id}",
+        type="primary",
+        use_container_width=True,
+    ):
+        try:
+            for pid in photo_ids:
+                client.delete_photo(pid)
+                st.session_state.pop(f"sel_photo_{pid}", None)
+            st.toast(f"{len(photo_ids)} 枚の写真を削除しました。")
+            st.rerun()
+        except ApiClientError as exc:
+            st.error(str(exc))
+
+    if c_no.button(
+        "キャンセル",
+        key=f"modal_del_photos_no_{trip_id}",
+        use_container_width=True,
+    ):
+        st.rerun()

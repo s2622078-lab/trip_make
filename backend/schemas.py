@@ -14,6 +14,7 @@ BookingType = Literal["飛行機", "新幹線", "宿", "食事", "その他"]
 RegionSource = Literal["exif", "manual"]
 CollageTemplate = Literal["grid", "polaroid", "magazine"]
 CollageTheme = Literal["light", "cream", "dark"]
+TripStatus = Literal["計画中", "旅行中", "完了済み"]
 
 
 # --- Trips ---
@@ -29,6 +30,7 @@ class TripBase(BaseModel):
     must_include_date: Optional[dt.date] = None
     confirmed_start_date: Optional[dt.date] = None
     budget: int = Field(default=0, ge=0)
+    status: TripStatus = "計画中"
 
     @model_validator(mode="after")
     def validate_dates(self) -> "TripBase":
@@ -55,6 +57,7 @@ class TripUpdate(BaseModel):
     must_include_date: Optional[dt.date] = None
     confirmed_start_date: Optional[dt.date] = None
     budget: Optional[int] = Field(default=None, ge=0)
+    status: Optional[TripStatus] = None
     clear_must_include_date: bool = False
     clear_confirmed_start_date: bool = False
 
@@ -70,6 +73,7 @@ class TripResponse(BaseModel):
     must_include_date: Optional[str]
     confirmed_start_date: Optional[str]
     budget: int
+    status: str = "計画中"
     created_at: str
 
 
@@ -289,3 +293,50 @@ class BudgetSummaryResponse(BaseModel):
     total_estimated: int
     remaining: int
     days: list[DaySummary]
+
+
+# --- Recommendations ---
+
+
+class TransportRecommendation(BaseModel):
+    mode: str
+    booking_type: BookingType
+    suggested_title: str
+    estimated_cost: int
+    min_cost: int
+    max_cost: int
+    duration_hint: str
+    reason: str
+    search_url: str
+    search_label: str
+    is_cheapest: bool
+
+
+class LodgingRecommendation(BaseModel):
+    style: str
+    source: Literal["estimate", "wishlist"]
+    suggested_title: str
+    per_night_cost: int
+    total_cost: int
+    min_total_cost: int
+    max_total_cost: int
+    reason: str
+    search_urls: dict[str, str]
+    is_cheapest: bool
+
+
+class TripRecommendationResponse(BaseModel):
+    trip_id: int
+    origin_prefecture: Optional[str] = None
+    destination_prefecture: Optional[str] = None
+    distance_km: Optional[float] = None
+    recommended_start_date: str
+    recommended_end_date: str
+    date_reason: str
+    cheapest_combo_total: int
+    budget: int
+    remaining_after_combo: int
+    within_budget: bool
+    transport_options: list[TransportRecommendation]
+    lodging_options: list[LodgingRecommendation]
+    disclaimer: str
