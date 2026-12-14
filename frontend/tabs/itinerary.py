@@ -3,11 +3,34 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import quote
 
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
+
+
+def _build_day_route_url(trip: dict[str, Any], day_wishes: list[dict[str, Any]]) -> str | None:
+    """Build a Google Maps multi-stop directions URL when a day has 2+ spots."""
+    dest = (trip.get("destination") or "").strip()
+    places: list[str] = []
+    for w in day_wishes:
+        name = (w.get("name") or "").strip()
+        if not name:
+            continue
+        area = (w.get("area") or "").strip()
+        hint = area or dest
+        query = f"{name} {hint}".strip() if hint and hint not in name else name
+        places.append(query)
+    if len(places) < 2:
+        return None
+    origin = quote(places[0])
+    destination = quote(places[-1])
+    waypoints = ""
+    if len(places) > 2:
+        waypoints = f"&waypoints={quote('|'.join(places[1:-1]))}"
+    return f"https://www.google.com/maps/dir/?api=1&origin={origin}&destination={destination}{waypoints}"
 
 
 def _render_day_column(
@@ -28,15 +51,21 @@ def _render_day_column(
         st.markdown(f"### {day_num}日目{date_label}")
         st.caption(f"この日の概算小計: **¥{day_summary['subtotal']:,}**")
 
-        if day_summary.get("areas"):
-            st.caption("エリア: " + " / ".join(day_summary["areas"]))
+        ordered_areas = list(
+            dict.fromkeys(w["area"].strip() for w in day_wishes if w["area"].strip())
+        ) or day_summary.get("areas", [])
+        if ordered_areas:
+            st.caption("エリア動線: " + " → ".join(ordered_areas))
         if day_summary.get("area_warning"):
             st.warning(
                 "この日に3つ以上のエリアが混在しています。移動が大変なら別日にずらすのもおすすめです。"
             )
+        route_url = _build_day_route_url(trip, day_wishes)
+        if route_url:
+            st.link_button("Googleマップで動線を見る", route_url, use_container_width=True)
 
         # Fixed slot: Today's Lodging
-        st.markdown("**🏨 今日の宿（固定枠）**")
+        st.markdown("**今日の宿（固定枠）**")
         lodging_bookings = [b for b in day_bookings if b["type"] == "宿"]
         lodging_wishes = [w for w in day_wishes if w["category"] == "宿"]
 
@@ -59,17 +88,17 @@ def _render_day_column(
         other_bookings = [b for b in day_bookings if b["type"] != "宿"]
 
         if other_bookings:
-            st.markdown("**🎫 この日の予約（交通・食事など）**")
+            st.markdown("**この日の予約（交通・食事など）**")
             for ob in other_bookings:
                 st.markdown(f"- **[{ob['type']}]** {ob['title']}（¥{ob['cost']:,}）")
 
-        st.markdown("**🍽️ 食事**")
+        st.markdown("**食事**")
         if not food_items:
             st.caption("まだ入っていません")
         for fw in food_items:
             _render_wish_card_in_day(client, fw, day_num, total_days)
 
-        st.markdown("**📍 行きたい場所・やること**")
+        st.markdown("**行きたい場所・やること**")
         if not spot_items:
             st.caption("まだ入っていません")
         for sw in spot_items:
@@ -92,7 +121,7 @@ def _render_day_column(
                     st.error(str(exc))
 
         # Day Album
-        with st.expander(f"📷 {day_num}日目のアルバム（{len(day_photos)}枚）", expanded=False):
+        with st.expander(f"{day_num}日目のアルバム（{len(day_photos)}枚）", expanded=False):
             uploaded = st.file_uploader(
                 f"{day_num}日目の写真をアップロード",
                 type=["jpg", "jpeg", "png", "webp"],
@@ -153,7 +182,13 @@ def _render_wish_card_in_day(
                 st.error(str(exc))
 
 
-def render_itinerary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
+def render_itinerary_tab(
+    client: ApiClient,
+    trip: dict[str, Any],
+    *,
+    on_navigate: Callable[..., None] | None = None,
+    show_budget_meter: bool = True,
+) -> None:
     trip_id = trip["id"]
     total_days = int(trip["nights"]) + 1
 
@@ -166,31 +201,41 @@ def render_itinerary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
         st.error(str(exc))
         return
 
-    # Real-time Budget Meter
-    st.subheader("予算メーター")
-    budget = summary["budget"]
-    total_est = summary["total_estimated"]
-    remaining = summary["remaining"]
+    if show_budget_meter:
+        # Real-time Budget Meter
+        st.subheader("予算メーター")
+        budget = summary["budget"]
+        total_est = summary["total_estimated"]
+        remaining = summary["remaining"]
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("設定予算", f"¥{budget:,}")
-    m2.metric("予約＋配置済み概算", f"¥{total_est:,}")
-    m3.metric(
-        "残り予算",
-        f"¥{remaining:,}",
-        delta="余裕あり" if remaining >= 0 else f"¥{abs(remaining):,} 超過",
-        delta_color="normal" if remaining >= 0 else "inverse",
-    )
-    m4.metric("未配置ウィッシュ概算", f"¥{summary['unassigned_wish_total']:,}")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("設定予算", f"¥{budget:,}")
+        m2.metric("予約＋配置済み概算", f"¥{total_est:,}")
+        m3.metric(
+            "残り予算",
+            f"¥{remaining:,}",
+            delta="余裕あり" if remaining >= 0 else f"¥{abs(remaining):,} 超過",
+            delta_color="normal" if remaining >= 0 else "inverse",
+        )
+        m4.metric("未配置ウィッシュ概算", f"¥{summary['unassigned_wish_total']:,}")
 
-    if budget > 0:
-        ratio = min(1.0, total_est / budget)
-        st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
+        if budget > 0:
+            ratio = min(1.0, total_est / budget)
+            st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
 
-    st.divider()
+        st.divider()
 
     unassigned = [w for w in wish_items if w["assigned_day"] is None]
-    with st.expander(f"📦 未定ウィッシュリスト（{len(unassigned)}件）をまとめて日割りする", expanded=False):
+    if on_navigate is not None:
+        br_l, br_r = st.columns([3.2, 1.5])
+        br_l.caption(f"Wishリストと連携中（未定: {len(unassigned)}件）")
+        if br_r.button(
+            "Wishリストを開く →",
+            key=f"itinerary_go_wish_{trip_id}",
+            use_container_width=True,
+        ):
+            on_navigate("wishlist")
+    with st.expander(f"未定ウィッシュリスト（{len(unassigned)}件）をまとめて日割りする", expanded=False):
         if not unassigned:
             st.caption("未定のウィッシュリストはありません。")
         else:

@@ -68,6 +68,7 @@ PREFECTURE_TILES: list[tuple[int, int, int, int, str, str]] = [
 def render_japan_map_html(
     visited_regions: list[dict[str, Any]],
     prefectures: list[dict[str, Any]],
+    compact: bool = False,
 ) -> str:
     """Return a self-contained HTML+SVG string rendering the 47-prefecture Japan map."""
     name_by_code = {p["code"]: p["name"] for p in prefectures}
@@ -121,6 +122,13 @@ def render_japan_map_html(
 
     visited_count = len(sources_by_code)
 
+    body_pad = "4px" if compact else "8px"
+    card_pad = "10px 12px" if compact else "14px 16px"
+    legend_gap = "10px" if compact else "16px"
+    legend_mb = "8px" if compact else "10px"
+    legend_fs = "12px" if compact else "13px"
+    svg_max_w = "480px" if compact else "680px"
+
     return f"""
     <!DOCTYPE html>
     <html>
@@ -129,7 +137,7 @@ def render_japan_map_html(
       <style>
         body {{
           margin: 0;
-          padding: 8px;
+          padding: {body_pad};
           font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
           background: transparent;
           color: #1E293B;
@@ -138,15 +146,15 @@ def render_japan_map_html(
           background: #FFFFFF;
           border: 1px solid #E2E8F0;
           border-radius: 14px;
-          padding: 14px 16px;
+          padding: {card_pad};
         }}
         .legend {{
           display: flex;
           flex-wrap: wrap;
-          gap: 16px;
+          gap: {legend_gap};
           align-items: center;
-          margin-bottom: 10px;
-          font-size: 13px;
+          margin-bottom: {legend_mb};
+          font-size: {legend_fs};
         }}
         .legend-item {{
           display: flex;
@@ -184,7 +192,7 @@ def render_japan_map_html(
           <span class="legend-item"><span class="swatch" style="background:#E5E7EB; border:1px solid #CBD5E1;"></span>未訪問</span>
         </div>
         <div class="svg-wrap">
-          <svg viewBox="0 0 {svg_w} {svg_h}" width="100%" style="max-width: 680px; height: auto;">
+          <svg viewBox="0 0 {svg_w} {svg_h}" width="100%" style="max-width: {svg_max_w}; height: auto;">
             {''.join(rects)}
           </svg>
         </div>

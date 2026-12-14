@@ -305,3 +305,79 @@ def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -
 
     assert client.delete(f"/api/visited-regions/{man_reg['id']}").status_code == 204
     assert client.delete(f"/api/photos/{photo['id']}").status_code == 204
+
+
+def test_recommendations_mainland_island_unknown_and_wishlist(client: TestClient) -> None:
+    # 1. Mainland route (東京 -> 山口) + saved Wish lodging
+    t_main = client.post(
+        "/api/trips",
+        json={
+            "title": "山口ゆる旅",
+            "origin": "東京",
+            "destination": "山口",
+            "start_window": "2026-09-01",
+            "end_window": "2026-09-08",
+            "nights": 2,
+            "budget": 50000,
+        },
+    ).json()
+    client.post(
+        f"/api/trips/{t_main['id']}/wish-items",
+        json={
+            "category": "宿",
+            "name": "湯田温泉格安宿",
+            "area": "山口",
+            "budget_tier": "安い",
+            "estimated_cost": 4500,
+        },
+    )
+    rec_main = client.get(f"/api/trips/{t_main['id']}/recommendations")
+    assert rec_main.status_code == 200
+    data_main = rec_main.json()
+    assert data_main["origin_prefecture"] == "東京都"
+    assert data_main["destination_prefecture"] == "山口県"
+    assert data_main["distance_km"] > 500
+    tr_opts = data_main["transport_options"]
+    assert tr_opts[0]["is_cheapest"] is True
+    assert [o["estimated_cost"] for o in tr_opts] == sorted(o["estimated_cost"] for o in tr_opts)
+    lo_opts = data_main["lodging_options"]
+    assert lo_opts[0]["is_cheapest"] is True
+    assert any(o["source"] == "wishlist" and "湯田温泉格安宿" in o["style"] for o in lo_opts)
+    assert "rakuten_travel" in lo_opts[0]["search_urls"]
+
+    # 2. Island route (東京 -> 沖縄) excludes land-only bus/shinkansen
+    t_oki = client.post(
+        "/api/trips",
+        json={
+            "title": "沖縄遠征",
+            "origin": "羽田",
+            "destination": "那覇",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-06",
+            "nights": 2,
+            "budget": 60000,
+        },
+    ).json()
+    rec_oki = client.get(f"/api/trips/{t_oki['id']}/recommendations").json()
+    modes = [o["mode"] for o in rec_oki["transport_options"]]
+    assert any("LCC" in m for m in modes)
+    assert not any("高速バス" in m or "新幹線" in m for m in modes)
+
+    # 3. Unknown origin/destination fallback still returns valid recommendations
+    t_unk = client.post(
+        "/api/trips",
+        json={
+            "title": "未定の旅",
+            "origin": "",
+            "destination": "",
+            "start_window": "2026-11-01",
+            "end_window": "2026-11-05",
+            "nights": 1,
+            "budget": 30000,
+        },
+    ).json()
+    rec_unk = client.get(f"/api/trips/{t_unk['id']}/recommendations")
+    assert rec_unk.status_code == 200
+    assert rec_unk.json()["distance_km"] is None
+    assert len(rec_unk.json()["transport_options"]) >= 2
+    assert len(rec_unk.json()["lodging_options"]) >= 3
