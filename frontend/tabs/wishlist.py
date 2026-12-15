@@ -1,11 +1,13 @@
-"""Tab 2: Wishlist (stock spots, tag budget tier, auto-group by area)."""
+"""Tab 2: Wishlist (Pecobell-style SNS video/post clipper + spot stock by area)."""
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any, Callable
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from frontend.api_client import ApiClient, ApiClientError
 
@@ -16,6 +18,29 @@ TIER_COLORS = {
     "安い": "#3B82F6",
     "高め": "#F59E0B",
 }
+
+
+def _extract_instagram_embed_url(url: str) -> str | None:
+    """Return Instagram embed URL if the link is an Instagram post or reel."""
+    m = re.search(r"https?://(?:www\.)?instagram\.com/(reel|p|tv)/([A-Za-z0-9_-]+)", url)
+    if m:
+        kind, code = m.group(1), m.group(2)
+        return f"https://www.instagram.com/{kind}/{code}/embed"
+    return None
+
+
+def _detect_sns_badge(url: str) -> tuple[str, str]:
+    """Return (label, bg_color) based on URL domain."""
+    u = url.lower()
+    if "instagram.com" in u:
+        return ("Instagram動画/投稿", "#E1306C")
+    if "tiktok.com" in u:
+        return ("TikTok動画", "#0F172A")
+    if "youtube.com" in u or "youtu.be" in u:
+        return ("YouTube", "#EF4444")
+    if "maps.app.goo.gl" in u or "google.com/maps" in u:
+        return ("Googleマップ", "#2563EB")
+    return ("Webリンク", "#64748B")
 
 
 def render_wishlist_tab(
@@ -42,16 +67,63 @@ def render_wishlist_tab(
         ):
             on_navigate("plan", plan_section="bookings")
 
-    st.subheader("ウィッシュリスト（行きたい場所・食べたいもの）")
-    st.caption("GoogleマップやSNSの共有テキスト・URLを貼り付けてサクッとストックし、エリア別に整理できます。")
+    st.subheader("ウィッシュリスト（SNS動画ストック・行きたい場所）")
+    st.caption("インスタのリール動画やTikTok、Googleマップの共有リンクを貼るだけで、スポット＆動画メモをまとめて保存できます。")
 
+    # ぺこベル風：SNS動画・共有リンクのワンタップ保存ボックス
     with st.container(border=True):
-        share_text = st.text_input(
-            "Googleマップ / SNS共有リンクを貼り付け（1タップ入力補助）",
-            placeholder="例: 美ら海水族館 https://maps.app.goo.gl/...",
+        st.markdown("#### SNS動画・投稿をそのまま保存（ぺこベル風ストック）")
+        share_text = st.text_area(
+            "Instagram / TikTok / Googleマップの「リンクをコピー」または共有テキストを貼り付け",
+            placeholder="例: 京都の隠れ家カフェ〇〇 https://www.instagram.com/reel/...",
+            height=80,
             key=f"wish_share_input_{trip_id}",
         )
-        if st.button("URL・共有テキストから自動入力", key=f"parse_wish_btn_{trip_id}"):
+        sc1, sc2, sc3 = st.columns([1.2, 1.2, 1.6])
+        quick_cat = sc1.selectbox("ジャンル", CATEGORIES, index=1, key=f"quick_cat_{trip_id}")
+        quick_area = sc2.text_input("エリア（任意）", placeholder="例: 祇園 / 新宿", key=f"quick_area_{trip_id}")
+        quick_note = sc3.text_input("ひとことメモ（任意）", placeholder="例: 抹茶パフェが有名・要予約", key=f"quick_note_{trip_id}")
+
+        b_save, b_fill = st.columns([1.5, 1.5])
+        if b_save.button("この動画・スポットを即保存する", type="primary", key=f"quick_save_wish_btn_{trip_id}", use_container_width=True):
+            if not share_text.strip():
+                st.warning("SNSのURLまたは共有テキストを貼り付けてください。")
+            else:
+                try:
+                    parsed = client.parse_wish_url(share_text)
+                    spot_name = (parsed.get("name") or "").strip() or "SNS保存スポット"
+                    spot_url = (parsed.get("url") or "").strip()
+                    if not spot_url and "http" in share_text:
+                        m_url = re.search(r"https?://\S+", share_text)
+                        if m_url:
+                            spot_url = m_url.group(0)
+                    spot_area = quick_area.strip() or (parsed.get("area") or "").strip()
+                    memo_parts = []
+                    if quick_note.strip():
+                        memo_parts.append(quick_note.strip())
+                    raw_clean = share_text.replace(spot_url, "").strip()
+                    if raw_clean and raw_clean != spot_name:
+                        memo_parts.append(f"引用: {raw_clean[:80]}")
+
+                    client.create_wish_item(
+                        trip_id,
+                        {
+                            "name": spot_name,
+                            "category": quick_cat,
+                            "budget_tier": "安い",
+                            "area": spot_area,
+                            "estimated_cost": 0,
+                            "url": spot_url,
+                            "assigned_day": None,
+                            "memo": " / ".join(memo_parts),
+                        },
+                    )
+                    st.success(f"「{spot_name}」をウィッシュリストに保存しました！")
+                    st.rerun()
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+        if b_fill.button("下の詳細フォームに自動入力する", key=f"parse_wish_btn_{trip_id}", use_container_width=True):
             if not share_text.strip():
                 st.warning("リンクまたはテキストを入力してください。")
             else:
@@ -61,61 +133,62 @@ def render_wishlist_tab(
                     st.session_state[f"w_url_{trip_id}"] = parsed["url"]
                     if parsed["area"]:
                         st.session_state[f"w_area_{trip_id}"] = parsed["area"]
-                    st.success("スポット情報を入力欄にセットしました。")
+                    st.success("スポット情報を下の入力欄にセットしました。")
                 except ApiClientError as exc:
                     st.error(str(exc))
 
     day_options = [None] + list(range(1, total_days + 1))
-    with st.form(f"create_wish_form_{trip_id}"):
-        c1, c2, c3 = st.columns([2, 1, 1])
-        w_name = c1.text_input(
-            "スポット / グルメ名*",
-            placeholder="例: 〇〇食堂 / 〇〇美術館",
-            key=f"w_name_{trip_id}",
-        )
-        w_cat = c2.selectbox("カテゴリ", options=CATEGORIES, key=f"w_cat_{trip_id}")
-        w_tier = c3.selectbox("予算感", options=BUDGET_TIERS, index=1, key=f"w_tier_{trip_id}")
+    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=False):
+        with st.form(f"create_wish_form_{trip_id}"):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            w_name = c1.text_input(
+                "スポット / グルメ名*",
+                placeholder="例: 〇〇食堂 / 〇〇美術館",
+                key=f"w_name_{trip_id}",
+            )
+            w_cat = c2.selectbox("カテゴリ", options=CATEGORIES, key=f"w_cat_{trip_id}")
+            w_tier = c3.selectbox("予算感", options=BUDGET_TIERS, index=1, key=f"w_tier_{trip_id}")
 
-        c4, c5, c6, c7 = st.columns([1.5, 1, 1.5, 1])
-        w_area = c4.text_input(
-            "エリア（自動グループ化用）",
-            placeholder="例: 祇園 / 那覇 / 栄",
-            key=f"w_area_{trip_id}",
-        )
-        w_cost = c5.number_input(
-            "概算費用 (円)", min_value=0, step=100, value=0, key=f"w_cost_{trip_id}"
-        )
-        w_url = c6.text_input("URL", key=f"w_url_{trip_id}")
-        w_day = c7.selectbox(
-            "割り当て日",
-            options=day_options,
-            format_func=lambda d: "未定" if d is None else f"{d}日目",
-            key=f"w_day_{trip_id}",
-        )
-        w_memo = st.text_input("メモ", key=f"w_memo_{trip_id}")
+            c4, c5, c6, c7 = st.columns([1.5, 1, 1.5, 1])
+            w_area = c4.text_input(
+                "エリア（自動グループ化用）",
+                placeholder="例: 祇園 / 那覇 / 栄",
+                key=f"w_area_{trip_id}",
+            )
+            w_cost = c5.number_input(
+                "概算費用 (円)", min_value=0, step=100, value=0, key=f"w_cost_{trip_id}"
+            )
+            w_url = c6.text_input("URL（インスタ・TikTok・地図など）", key=f"w_url_{trip_id}")
+            w_day = c7.selectbox(
+                "割り当て日",
+                options=day_options,
+                format_func=lambda d: "未定" if d is None else f"{d}日目",
+                key=f"w_day_{trip_id}",
+            )
+            w_memo = st.text_input("メモ", key=f"w_memo_{trip_id}")
 
-        if st.form_submit_button("ウィッシュリストに追加", type="primary"):
-            if not w_name.strip():
-                st.error("スポット名を入力してください。")
-            else:
-                try:
-                    client.create_wish_item(
-                        trip_id,
-                        {
-                            "name": w_name.strip(),
-                            "category": w_cat,
-                            "budget_tier": w_tier,
-                            "area": w_area.strip(),
-                            "estimated_cost": int(w_cost),
-                            "url": w_url.strip(),
-                            "assigned_day": w_day,
-                            "memo": w_memo.strip(),
-                        },
-                    )
-                    st.success("ウィッシュリストに追加しました。")
-                    st.rerun()
-                except ApiClientError as exc:
-                    st.error(str(exc))
+            if st.form_submit_button("ウィッシュリストに追加", type="primary"):
+                if not w_name.strip():
+                    st.error("スポット名を入力してください。")
+                else:
+                    try:
+                        client.create_wish_item(
+                            trip_id,
+                            {
+                                "name": w_name.strip(),
+                                "category": w_cat,
+                                "budget_tier": w_tier,
+                                "area": w_area.strip(),
+                                "estimated_cost": int(w_cost),
+                                "url": w_url.strip(),
+                                "assigned_day": w_day,
+                                "memo": w_memo.strip(),
+                            },
+                        )
+                        st.success("ウィッシュリストに追加しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
 
     try:
         items = client.list_wish_items(trip_id)
@@ -124,7 +197,7 @@ def render_wishlist_tab(
         return
 
     if not items:
-        st.info("まだウィッシュリストは空です。気になるお店や観光スポットを追加しましょう。")
+        st.info("まだウィッシュリストは空です。上の枠にインスタやTikTokのURLを貼ってストックしてみましょう！")
         return
 
     st.divider()
@@ -160,20 +233,34 @@ def render_wishlist_tab(
         for it in area_items:
             tier_color = TIER_COLORS.get(it["budget_tier"], "#64748B")
             assigned_label = f"{it['assigned_day']}日目" if it["assigned_day"] else "未定"
+            item_url = (it.get("url") or "").strip()
 
             with st.container(border=True):
                 col_info, col_assign, col_del = st.columns([4, 2, 0.8])
                 with col_info:
+                    sns_html = ""
+                    if item_url:
+                        s_label, s_color = _detect_sns_badge(item_url)
+                        sns_html = (
+                            f" <span style='background:{s_color};color:#fff;padding:2px 8px;"
+                            f"border-radius:999px;font-size:11px;'>{s_label}</span>"
+                        )
+
                     st.markdown(
-                        f"**[{it['category']}] {it['name']}**　"
-                        f"<span style='background:{tier_color};color:#fff;padding:2px 8px;border-radius:999px;font-size:12px;'>{it['budget_tier']}</span>　"
-                        f"概算 **¥{it['estimated_cost']:,}**　|　配置: `{assigned_label}`",
+                        f"**[{it['category']}] {it['name']}** "
+                        f"<span style='background:{tier_color};color:#fff;padding:2px 8px;border-radius:999px;font-size:12px;'>{it['budget_tier']}</span>"
+                        f"{sns_html} "
+                        f"概算 **¥{it['estimated_cost']:,}** | 配置: `{assigned_label}`",
                         unsafe_allow_html=True,
                     )
                     if it["memo"]:
                         st.caption(it["memo"])
-                    if it["url"]:
-                        st.markdown(f"[リンクを開く]({it['url']})")
+                    if item_url:
+                        st.link_button("保存した動画・リンクを開く", item_url)
+                        embed_url = _extract_instagram_embed_url(item_url)
+                        if embed_url:
+                            with st.expander("Instagramプレビューを表示"):
+                                components.iframe(embed_url, height=460, scrolling=True)
 
                 with col_assign:
                     cur_idx = (
