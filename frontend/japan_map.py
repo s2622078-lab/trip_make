@@ -5,64 +5,138 @@ from __future__ import annotations
 import html
 from typing import Any
 
-# Grid layout (col, row, w, h, code, short_label) on a 15x14 grid.
-# Geographic placement: Hokkaido top-right down to Okinawa bottom-left.
-PREFECTURE_TILES: list[tuple[int, int, int, int, str, str]] = [
-    # Hokkaido & Tohoku
-    (11, 0, 3, 2, "JP-01", "北海道"),
-    (11, 2, 2, 1, "JP-02", "青森"),
-    (11, 3, 1, 1, "JP-05", "秋田"),
-    (12, 3, 1, 1, "JP-03", "岩手"),
-    (11, 4, 1, 1, "JP-06", "山形"),
-    (12, 4, 1, 1, "JP-04", "宮城"),
-    (11, 5, 2, 1, "JP-07", "福島"),
-    # Kanto
-    (10, 6, 1, 1, "JP-10", "群馬"),
-    (11, 6, 1, 1, "JP-09", "栃木"),
-    (12, 6, 1, 1, "JP-08", "茨城"),
-    (10, 7, 1, 1, "JP-11", "埼玉"),
-    (11, 7, 1, 1, "JP-13", "東京"),
-    (12, 7, 1, 2, "JP-12", "千葉"),
-    (10, 8, 2, 1, "JP-14", "神奈川"),
-    # Chubu & Hokuriku
-    (9, 4, 2, 1, "JP-15", "新潟"),
-    (8, 4, 1, 1, "JP-16", "富山"),
-    (7, 4, 1, 1, "JP-17", "石川"),
-    (7, 5, 1, 1, "JP-18", "福井"),
-    (8, 5, 1, 2, "JP-21", "岐阜"),
-    (9, 5, 1, 2, "JP-20", "長野"),
-    (9, 7, 1, 1, "JP-19", "山梨"),
-    (9, 8, 1, 1, "JP-22", "静岡"),
-    (8, 7, 1, 2, "JP-23", "愛知"),
-    # Kansai
-    (6, 5, 1, 2, "JP-26", "京都"),
-    (7, 6, 1, 1, "JP-25", "滋賀"),
-    (7, 7, 1, 2, "JP-24", "三重"),
-    (5, 6, 1, 2, "JP-28", "兵庫"),
-    (6, 7, 1, 1, "JP-27", "大阪"),
-    (6, 8, 1, 1, "JP-29", "奈良"),
-    (5, 8, 2, 1, "JP-30", "和歌山"),
-    # Chugoku
-    (4, 6, 1, 1, "JP-31", "鳥取"),
-    (3, 6, 1, 1, "JP-32", "島根"),
-    (4, 7, 1, 1, "JP-33", "岡山"),
-    (3, 7, 1, 1, "JP-34", "広島"),
-    (2, 6, 1, 2, "JP-35", "山口"),
-    # Shikoku
-    (3, 9, 1, 1, "JP-38", "愛媛"),
-    (4, 9, 1, 1, "JP-37", "香川"),
-    (3, 10, 1, 1, "JP-39", "高知"),
-    (4, 10, 1, 1, "JP-36", "徳島"),
-    # Kyushu & Okinawa
-    (1, 8, 1, 1, "JP-40", "福岡"),
-    (0, 8, 1, 1, "JP-41", "佐賀"),
-    (0, 9, 1, 1, "JP-42", "長崎"),
-    (1, 9, 1, 1, "JP-43", "熊本"),
-    (2, 8, 1, 1, "JP-44", "大分"),
-    (2, 9, 1, 1, "JP-45", "宮崎"),
-    (1, 10, 1, 1, "JP-46", "鹿児島"),
-    (0, 12, 2, 1, "JP-47", "沖縄"),
-]
+_NAMES = {
+    "01": "北海道", "02": "青森", "03": "岩手", "04": "宮城", "05": "秋田",
+    "06": "山形", "07": "福島", "08": "茨城", "09": "栃木", "10": "群馬",
+    "11": "埼玉", "12": "千葉", "13": "東京", "14": "神奈川", "15": "新潟",
+    "16": "富山", "17": "石川", "18": "福井", "19": "山梨", "20": "長野",
+    "21": "岐阜", "22": "静岡", "23": "愛知", "24": "三重", "25": "滋賀",
+    "26": "京都", "27": "大阪", "28": "兵庫", "29": "奈良", "30": "和歌山",
+    "31": "鳥取", "32": "島根", "33": "岡山", "34": "広島", "35": "山口",
+    "36": "徳島", "37": "香川", "38": "愛媛", "39": "高知", "40": "福岡",
+    "41": "佐賀", "42": "長崎", "43": "熊本", "44": "大分", "45": "宮崎",
+    "46": "鹿児島", "47": "沖縄",
+}
+
+# 行(y) -> [(都道府県コード, x開始, x終了(含む))]
+# 形を変えたいときはここだけ編集すればOK。
+_LAYOUT: dict[int, list[tuple[str, int, int]]] = {
+    0:  [("01", 18, 22)],
+    1:  [("01", 17, 22)],
+    2:  [("01", 17, 21)],
+    3:  [("01", 17, 18)],
+    4:  [("02", 17, 20)],
+    5:  [("05", 17, 18), ("03", 19, 20)],
+    6:  [("05", 17, 18), ("03", 19, 20)],
+    7:  [("06", 17, 18), ("04", 19, 20)],
+    8:  [("15", 16, 16), ("06", 17, 18), ("04", 19, 20)],
+    9:  [("17", 14, 14), ("15", 16, 17), ("07", 18, 20)],
+    10: [("17", 14, 14), ("16", 15, 15), ("15", 16, 17), ("07", 18, 20)],
+    11: [("17", 14, 14), ("16", 15, 15), ("20", 16, 16), ("10", 17, 18),
+         ("09", 19, 20), ("08", 21, 21)],
+    12: [("26", 12, 12), ("18", 13, 14), ("21", 15, 15), ("20", 16, 16),
+         ("10", 17, 17), ("11", 18, 19), ("08", 20, 21)],
+    13: [("35", 4, 4), ("32", 5, 6), ("31", 7, 8), ("28", 9, 10), ("26", 11, 12),
+         ("25", 13, 13), ("21", 14, 15), ("20", 16, 16), ("19", 17, 17),
+         ("13", 18, 20), ("12", 21, 21)],
+    14: [("42", 0, 0), ("41", 1, 1), ("40", 2, 3), ("35", 4, 4), ("34", 5, 6),
+         ("33", 7, 8), ("28", 9, 10), ("27", 11, 11), ("29", 12, 12),
+         ("25", 13, 13), ("23", 14, 15), ("20", 16, 16), ("19", 17, 18),
+         ("14", 19, 20), ("12", 21, 21)],
+    15: [("42", 0, 0), ("41", 1, 1), ("40", 2, 2), ("44", 3, 4), ("38", 5, 6),
+         ("37", 7, 8), ("36", 9, 9), ("28", 10, 10), ("27", 11, 11),
+         ("29", 12, 12), ("24", 13, 13), ("23", 14, 14), ("22", 15, 20),
+         ("12", 21, 21)],
+    16: [("42", 0, 0), ("43", 1, 3), ("44", 4, 4), ("39", 5, 7), ("36", 8, 9),
+         ("30", 10, 12), ("24", 13, 14), ("12", 21, 21)],
+    17: [("43", 2, 2), ("45", 3, 4)],
+    18: [("46", 2, 3), ("45", 4, 4)],
+    19: [("46", 2, 3)],
+    # 沖縄は離島として1行あけて配置
+    21: [("47", 1, 2)],
+}
+
+
+def _build_shapes() -> list[tuple[str, str, list[tuple[int, int]]]]:
+    cells_by_code: dict[str, list[tuple[int, int]]] = {}
+    for y, runs in _LAYOUT.items():
+        for code, x0, x1 in runs:
+            for x in range(x0, x1 + 1):
+                cells_by_code.setdefault(code, []).append((x, y))
+    return [(f"JP-{c}", _NAMES[c], cells_by_code[c]) for c in sorted(cells_by_code)]
+
+
+PREFECTURE_SHAPES: list[tuple[str, str, list[tuple[int, int]]]] = _build_shapes()
+
+
+def _cells_to_polygon_path(cells: list[tuple[int, int]], unit: float, pad: float, gap: float) -> tuple[str, float, float]:
+    """セル集合の外周をたどり、1つのSVG <path> とラベル配置用の中心座標(cx, cy)を返す。"""
+    cell_set = set(cells)
+    inset = gap / 2.0
+
+    # 1) 整数グリッド上で、外周の辺を時計回り(画面座標)の有向辺として集める
+    edges: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for x, y in cells:
+        if (x, y - 1) not in cell_set:
+            edges.setdefault((x, y), []).append((x + 1, y))
+        if (x + 1, y) not in cell_set:
+            edges.setdefault((x + 1, y), []).append((x + 1, y + 1))
+        if (x, y + 1) not in cell_set:
+            edges.setdefault((x + 1, y + 1), []).append((x, y + 1))
+        if (x - 1, y) not in cell_set:
+            edges.setdefault((x, y + 1), []).append((x, y))
+
+    # 2) 辺をつないでループにする(各頂点の入次数=出次数なので必ず閉じる)
+    loops: list[list[tuple[int, int]]] = []
+    while edges:
+        start = next(iter(edges))
+        loop = [start]
+        curr = start
+        while True:
+            outs = edges[curr]
+            nxt = outs.pop()
+            if not outs:
+                del edges[curr]
+            if nxt == start:
+                break
+            loop.append(nxt)
+            curr = nxt
+        loops.append(loop)
+
+    # 3) 各頂点を内側にずらして県境に隙間を作り、path文字列にする
+    path_parts: list[str] = []
+    for loop in loops:
+        n = len(loop)
+        pts: list[tuple[float, float]] = []
+        for i in range(n):
+            prev, cur, nxt = loop[i - 1], loop[i], loop[(i + 1) % n]
+            d1 = (cur[0] - prev[0], cur[1] - prev[1])
+            d2 = (nxt[0] - cur[0], nxt[1] - cur[1])
+            if d1 == d2:  # 直線上の頂点は不要
+                continue
+            # 内向き法線 = (-dy, dx)
+            n1 = (-d1[1], d1[0])
+            n2 = (-d2[1], d2[0])
+            px = pad + cur[0] * unit + inset * (n1[0] + n2[0])
+            py = pad + cur[1] * unit + inset * (n1[1] + n2[1])
+            pts.append((px, py))
+        if not pts:
+            continue
+        cmds = [f"M {pts[0][0]:.1f} {pts[0][1]:.1f}"]
+        cmds += [f"L {px:.1f} {py:.1f}" for px, py in pts[1:]]
+        cmds.append("Z")
+        path_parts.append(" ".join(cmds))
+
+    # ラベル位置: 最も横幅のある行(同数なら複数行)の中央に置く
+    rows: dict[int, list[int]] = {}
+    for x, y in cells:
+        rows.setdefault(y, []).append(x)
+    max_n = max(len(v) for v in rows.values())
+    best_rows = [y for y, v in rows.items() if len(v) == max_n]
+    best_cells = [(x, y) for x, y in cells if y in best_rows]
+    avg_x = sum(x + 0.5 for x, _ in best_cells) / len(best_cells)
+    avg_y = sum(y + 0.5 for y in best_rows) / len(best_rows)
+    return " ".join(path_parts), pad + avg_x * unit, pad + avg_y * unit
 
 
 def render_japan_map_html(
@@ -77,18 +151,16 @@ def render_japan_map_html(
     for reg in visited_regions:
         sources_by_code.setdefault(reg["region_code"], set()).add(reg["source"])
 
-    cell = 44
-    gap = 4
-    pad = 16
-    svg_w = 14 * (cell + gap) + pad * 2
-    svg_h = 13 * (cell + gap) + pad * 2
+    unit = 24.0
+    gap = 2.0
+    pad = 16.0
+    all_cells = [c for _, _, cells in PREFECTURE_SHAPES for c in cells]
+    svg_w = int((max(x for x, _ in all_cells) + 1) * unit + pad * 2)
+    svg_h = int((max(y for _, y in all_cells) + 1) * unit + pad * 2)
 
-    rects: list[str] = []
-    for col, row, w_cells, h_cells, code, short in PREFECTURE_TILES:
-        x = pad + col * (cell + gap)
-        y = pad + row * (cell + gap)
-        w = w_cells * cell + (w_cells - 1) * gap
-        h = h_cells * cell + (h_cells - 1) * gap
+    shapes: list[str] = []
+    for code, short, cells in PREFECTURE_SHAPES:
+        d_path, label_x, label_y = _cells_to_polygon_path(cells, unit, pad, gap)
 
         srcs = sources_by_code.get(code, set())
         full_name = name_by_code.get(code, short)
@@ -103,35 +175,55 @@ def render_japan_map_html(
             text_color = "#FFFFFF"
             status_text = "手動登録で塗りつぶし"
         else:
-            fill = "#E5E7EB"
-            stroke = "#CBD5E1"
-            text_color = "#334155"
+            # 未訪問：白地図スタイル
+            fill = "#FFFFFF"
+            stroke = "#64748B"
+            text_color = "#1E293B"
             status_text = "未訪問"
 
         label_escaped = html.escape(short)
         tip_escaped = html.escape(f"{full_name} ({code}) - {status_text}")
 
-        rects.append(
+        xs = {c[0] for c in cells}
+        ys = {c[1] for c in cells}
+        is_vertical = len(xs) == 1 and len(ys) >= 2 and len(short) >= 2
+        if is_vertical:
+            chars = "".join(
+                f'<tspan x="{label_x:.1f}" dy="{0 if i == 0 else 11.5}">{html.escape(ch)}</tspan>'
+                for i, ch in enumerate(short)
+            )
+            start_y = label_y - ((len(short) - 1) * 11.5) / 2 + 3.5
+            text_el = (
+                f'<text x="{label_x:.1f}" y="{start_y:.1f}" text-anchor="middle" '
+                f'font-size="10.5" font-weight="600" fill="{text_color}">{chars}</text>'
+            )
+        else:
+            font_size = "10" if len(short) >= 3 and len(xs) <= 2 else "11"
+            text_el = (
+                f'<text x="{label_x:.1f}" y="{label_y + 3.8:.1f}" text-anchor="middle" '
+                f'font-size="{font_size}" font-weight="600" fill="{text_color}">{label_escaped}</text>'
+            )
+
+        shapes.append(
             f'<g class="pref-tile">'
             f'<title>{tip_escaped}</title>'
-            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7" ry="7" '
-            f'fill="{fill}" stroke="{stroke}" stroke-width="1.5" />'
-            f'<text x="{x + w / 2}" y="{y + h / 2 + 4}" text-anchor="middle" '
-            f'font-size="11.5" font-weight="600" fill="{text_color}">{label_escaped}</text>'
+            f'<path d="{d_path}" fill="{fill}" stroke="{stroke}" stroke-width="1.3" stroke-linejoin="round" />'
+            f'{text_el}'
             f'</g>'
         )
 
     visited_count = len(sources_by_code)
 
     body_pad = "0px" if borderless else ("4px" if compact else "8px")
-    card_bg = "transparent" if borderless else "#FFFFFF"
+    # 白タイルが映えるように背景を極薄いグレー(#F8FAFC)に設定
+    card_bg = "transparent" if borderless else "#F8FAFC"
     card_border = "none" if borderless else "1px solid #E2E8F0"
     card_radius = "0" if borderless else "14px"
     card_pad = "0" if borderless else ("10px 12px" if compact else "14px 16px")
     legend_gap = "10px" if compact else "16px"
     legend_mb = "8px" if compact else "10px"
     legend_fs = "12px" if compact else "13px"
-    svg_max_w = "480px" if compact else "680px"
+    svg_max_w = "480px" if compact else "640px"
 
     return f"""
     <!DOCTYPE html>
@@ -171,13 +263,13 @@ def render_japan_map_html(
           border-radius: 4px;
           display: inline-block;
         }}
-        .pref-tile rect {{
-          transition: opacity 0.15s ease, transform 0.15s ease;
+        .pref-tile path {{
+          transition: opacity 0.15s ease;
           cursor: pointer;
         }}
-        .pref-tile:hover rect {{
+        .pref-tile:hover path {{
           opacity: 0.84;
-          stroke-width: 2.4;
+          stroke-width: 2.2;
         }}
         .svg-wrap {{
           width: 100%;
@@ -193,11 +285,11 @@ def render_japan_map_html(
           <strong>達成状況: {visited_count} / 47 都道府県</strong>
           <span class="legend-item"><span class="swatch" style="background:#10B981;"></span>写真Exif自動</span>
           <span class="legend-item"><span class="swatch" style="background:#3B82F6;"></span>手動登録</span>
-          <span class="legend-item"><span class="swatch" style="background:#E5E7EB; border:1px solid #CBD5E1;"></span>未訪問</span>
+          <span class="legend-item"><span class="swatch" style="background:#FFFFFF; border:1.3px solid #64748B;"></span>未訪問</span>
         </div>
         <div class="svg-wrap">
           <svg viewBox="0 0 {svg_w} {svg_h}" width="100%" style="max-width: {svg_max_w}; height: auto;">
-            {''.join(rects)}
+            {''.join(shapes)}
           </svg>
         </div>
       </div>
