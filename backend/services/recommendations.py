@@ -188,27 +188,45 @@ def _build_search_url_for_mode(
 ) -> tuple[str, str]:
     orig_q = origin.strip() or "東京"
     dest_q = destination.strip() or "大阪"
+
     if "LCC" in mode or "航空" in mode:
-        q = f"Flights from {orig_q} to {dest_q} on {start_d.isoformat()} through {end_d.isoformat()}"
-        return (
-            f"https://www.google.com/travel/flights?q={quote_plus(q)}&hl=ja",
-            "Google Flightsで探す",
+        # Skyscannerの日付・区間指定済み検索（そのまま航空会社・代理店の予約画面へ進める）
+        q = f"{orig_q} {dest_q}"
+        url = (
+            f"https://www.skyscanner.jp/transport/flights/"
+            f"?oym={start_d.strftime('%y%m')}&iym={end_d.strftime('%y%m')}"
+            f"&selectedoday={start_d.strftime('%d')}&selectediday={end_d.strftime('%d')}"
+            f"&q={quote_plus(q)}"
         )
+        return (url, "Skyscannerで最安便を予約")
+
     if "バス" in mode:
-        q = f"{orig_q} {dest_q} 高速バス 最安"
-        return (
-            f"https://www.google.com/search?q={quote_plus(q)}",
-            "高速バス最安を検索",
+        # バス比較なび（発着地・乗車日を指定した最安一覧・予約ページへ直行）
+        ymd = start_d.strftime("%Y-%m-%d")
+        url = (
+            f"https://www.bushikaku.net/search/"
+            f"?from={quote_plus(orig_q)}&to={quote_plus(dest_q)}&date={ymd}"
         )
+        return (url, "バス比較なびで最安便を予約")
+
     if "フェリー" in mode:
-        q = f"{orig_q} {dest_q} フェリー 料金"
+        # 楽天トラベル・フェリー予約検索または運航会社一覧へ
+        url = f"https://www.jalan.net/kankou/spt_guide000000180541/"
         return (
-            f"https://www.google.com/search?q={quote_plus(q)}",
-            "フェリー料金を検索",
+            f"https://travel.rakuten.co.jp/ferry/?f_keyword={quote_plus(orig_q + ' ' + dest_q)}",
+            "フェリー予約サイトで探す",
         )
+
+    if "新幹線" in mode:
+        return (
+            "https://www.eki-net.com/Personal/Top/Index",
+            "えきねっとで空席検索・予約",
+        )
+
     return (
-        f"https://transit.yahoo.co.jp/search/result?from={quote_plus(orig_q)}&to={quote_plus(dest_q)}",
-        "Yahoo!乗換案内で探す",
+        f"https://transit.yahoo.co.jp/search/result?from={quote_plus(orig_q)}&to={quote_plus(dest_q)}"
+        f"&y={start_d.year}&m={start_d.month:02d}&d={start_d.day:02d}",
+        "Yahoo!乗換案内で最安ルートを見る",
     )
 
 
