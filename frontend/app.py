@@ -9,7 +9,7 @@ from typing import Any
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.home import render_home_page
+from frontend.tabs.home import render_home_header, render_home_page
 from frontend.tabs.plan import render_plan_page
 from frontend.tabs.summary import format_trip_archive_label, render_summary_page
 from frontend.tabs.wishlist import render_wishlist_tab
@@ -20,7 +20,7 @@ PAGE_WISHLIST = "wishlist"
 PAGE_SUMMARY = "summary"
 
 st.set_page_config(
-    page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
+    page_title="trip make",
     layout="wide",
 )
 
@@ -283,24 +283,41 @@ def main() -> None:
             _render_trip_hero(editing_trip)
         render_summary_page(client, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_HOME:
+        try:
+            all_visited = client.list_visited_regions()
+        except ApiClientError:
+            all_visited = []
+        render_home_header(trips, all_visited)
         if trip is not None:
             _render_trip_hero(trip)
         else:
             st.markdown(
                 """
                 <style>
+                  .st-key-home_new_trip_box [data-testid="stExpander"] {
+                    border-radius: 10px;
+                    border: 1px solid #E2E8F0;
+                    background-color: #F8FAFC;
+                  }
                   .st-key-home_new_trip_box [data-testid="stExpander"] summary p {
-                    font-size: 1.5rem !important;
+                    font-size: 1.02rem !important;
                     font-weight: 600 !important;
+                    color: #0F172A !important;
                   }
                 </style>
                 """,
                 unsafe_allow_html=True,
             )
             with st.container(key="home_new_trip_box"):
-                with st.expander("新しい旅行を作る", expanded=True):
+                with st.expander("新しい旅行を作る", expanded=False):
                     _render_create_trip_form(client, "home_new_trip")
-        render_home_page(client, trip, trips, on_navigate=_navigate_to)
+        render_home_page(
+            client,
+            trip,
+            trips,
+            on_navigate=_navigate_to,
+            all_visited=all_visited,
+        )
     elif current_page == PAGE_PLAN:
         if trip is None:
             _render_empty_subpage(client, "plan_onboarding")
