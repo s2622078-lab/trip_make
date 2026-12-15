@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from backend.db import db_session
+from backend.repository import get_repository
 from backend.schemas import (
     PrefectureResponse,
     VisitedRegionCreate,
@@ -32,18 +32,19 @@ def list_prefectures():
 
 
 @router.get("/api/visited-regions", response_model=list[VisitedRegionResponse])
-def list_visited_regions(trip_id: Optional[int] = Query(default=None)):
-    with db_session() as conn:
-        if trip_id is not None:
-            rows = conn.execute(
-                "SELECT * FROM visited_regions WHERE trip_id = ? ORDER BY region_code ASC, id DESC",
-                (trip_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM visited_regions ORDER BY region_code ASC, id DESC"
-            ).fetchall()
-        return [dict(r) for r in rows]
+def list_visited_regions(
+    trip_id: Optional[int] = Query(default=None),
+    trip_ids: Optional[str] = Query(default=None),
+):
+    repo = get_repository()
+    if trip_id is not None:
+        return repo.list_visited_regions(trip_id=trip_id)
+    if trip_ids is not None:
+        parsed_ids = [
+            int(s.strip()) for s in trip_ids.split(",") if s.strip().isdigit()
+        ]
+        return repo.list_visited_regions(allowed_trip_ids=parsed_ids)
+    return repo.list_visited_regions()
 
 
 @router.post(
@@ -57,44 +58,22 @@ def add_visited_region(payload: VisitedRegionCreate):
     if not pref:
         raise HTTPException(status_code=404, detail="Unknown prefecture code")
 
-    with db_session() as conn:
-        if payload.trip_id is not None:
-            trip = conn.execute("SELECT id FROM trips WHERE id = ?", (payload.trip_id,)).fetchone()
-            if not trip:
-                raise HTTPException(status_code=404, detail="Trip not found")
+    repo = get_repository()
+    if payload.trip_id is not None and not repo.get_trip(payload.trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
 
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO visited_regions (user_id, region_code, region_name, trip_id, source)
-            VALUES ('local', ?, ?, ?, 'manual')
-            """,
-            (code, pref["name"], payload.trip_id),
-        )
-        if payload.trip_id is None:
-            row = conn.execute(
-                """
-                SELECT * FROM visited_regions
-                WHERE user_id = 'local' AND region_code = ? AND trip_id IS NULL
-                ORDER BY id DESC LIMIT 1
-                """,
-                (code,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT * FROM visited_regions
-                WHERE user_id = 'local' AND region_code = ? AND trip_id = ?
-                ORDER BY id DESC LIMIT 1
-                """,
-                (code, payload.trip_id),
-            ).fetchone()
-        return dict(row)
+    return repo.add_visited_region(
+        code=code,
+        name=pref["name"],
+        trip_id=payload.trip_id,
+        source="manual",
+        user_id="local",
+    )
 
 
 @router.delete("/api/visited-regions/{region_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_visited_region(region_id: int):
-    with db_session() as conn:
-        row = conn.execute("SELECT id FROM visited_regions WHERE id = ?", (region_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Visited region not found")
-        conn.execute("DELETE FROM visited_regions WHERE id = ?", (region_id,))
+    repo = get_repository()
+    if not repo.get_visited_region(region_id):
+        raise HTTPException(status_code=404, detail="Visited region not found")
+    repo.delete_visited_region(region_id)

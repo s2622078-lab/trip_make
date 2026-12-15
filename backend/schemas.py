@@ -64,6 +64,7 @@ class TripUpdate(BaseModel):
 
 class TripResponse(BaseModel):
     id: int
+    share_id: str
     title: str
     origin: str
     destination: str
@@ -340,3 +341,13 @@ class TripRecommendationResponse(BaseModel):
     transport_options: list[TransportRecommendation]
     lodging_options: list[LodgingRecommendation]
     disclaimer: str
+
+
+class SyncSummaryResponse(BaseModel):
+    synced_trips: int
+    synced_wish_items: int
+    synced_bookings: int
+    synced_candidates: int
+    synced_photos: int
+    synced_regions: int
+    share_ids: list[str]

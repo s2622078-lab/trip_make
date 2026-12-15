@@ -1,4 +1,4 @@
-"""SQLite database configuration and connection helpers."""
+"""SQLite database configuration, connection helpers, and schema migrations."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+from backend.config import generate_share_id
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,6 +58,7 @@ def db_session() -> Iterator[sqlite3.Connection]:
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS trips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    share_id TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     origin TEXT NOT NULL DEFAULT '',
     destination TEXT NOT NULL DEFAULT '',
@@ -133,14 +136,39 @@ CREATE TABLE IF NOT EXISTS visited_regions (
 """
 
 
+def _migrate_trips_table(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+    if not cols:
+        return
+    if "status" not in cols:
+        conn.execute(
+            "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
+        )
+    if "share_id" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN share_id TEXT")
+
+    missing = conn.execute(
+        "SELECT id FROM trips WHERE share_id IS NULL OR share_id = ''"
+    ).fetchall()
+    for row in missing:
+        while True:
+            cand = generate_share_id()
+            exists = conn.execute(
+                "SELECT 1 FROM trips WHERE share_id = ?", (cand,)
+            ).fetchone()
+            if not exists:
+                conn.execute(
+                    "UPDATE trips SET share_id = ? WHERE id = ?", (cand, row["id"])
+                )
+                break
+
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_id ON trips(share_id)")
+
+
 def init_db() -> None:
-    """Create data/upload directories and initialize all tables without seeding mock data."""
+    """Create data/upload directories and initialize/migrate all tables without seeding mock data."""
     get_data_dir().mkdir(parents=True, exist_ok=True)
     get_uploads_dir().mkdir(parents=True, exist_ok=True)
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
-        if "status" not in cols:
-            conn.execute(
-                "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
-            )
+        _migrate_trips_table(conn)

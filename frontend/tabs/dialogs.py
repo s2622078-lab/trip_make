@@ -29,9 +29,21 @@ def open_delete_trip_dialog(
     ):
         try:
             client.delete_trip(tid)
+            share_code = trip.get("share_id")
+            if share_code and "known_share_ids" in st.session_state:
+                remaining = [
+                    s for s in st.session_state["known_share_ids"] if s != share_code
+                ]
+                st.session_state["known_share_ids"] = remaining
+                if st.session_state.get("_is_cloud_mode"):
+                    if remaining:
+                        st.query_params["shares"] = ",".join(remaining)
+                    else:
+                        st.query_params.pop("shares", None)
             if st.session_state.get("selected_trip_id") == tid:
                 st.session_state.pop("selected_trip_id", None)
                 st.query_params.pop("trip", None)
+                st.query_params.pop("share", None)
             if st.session_state.get("summary_editing_trip_id") == tid:
                 st.session_state.pop("summary_editing_trip_id", None)
                 st.query_params.pop("summary_trip", None)
