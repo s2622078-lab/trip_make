@@ -11,7 +11,7 @@ from typing import Any
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.home import render_home_header, render_home_page
+from frontend.tabs.home import render_home_page
 from frontend.tabs.plan import render_plan_page
 from frontend.tabs.summary import format_trip_archive_label, render_summary_page
 from frontend.tabs.wishlist import render_wishlist_tab
@@ -21,9 +21,10 @@ PAGE_PLAN = "plan"
 PAGE_WISHLIST = "wishlist"
 PAGE_SUMMARY = "summary"
 HOME_ICON_PATH = Path(__file__).resolve().parent / "assets" / "home_icon.png"
+VALID_PAGES = {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
 
 st.set_page_config(
-    page_title="trip make",
+    page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
     layout="wide",
 )
 
@@ -108,6 +109,7 @@ def _render_sidebar_home_button() -> None:
 def _sync_query_params() -> None:
     page = st.session_state.get("current_page", PAGE_HOME)
     st.query_params["page"] = page
+    st.session_state["_last_synced_qp_page"] = page
 
     trip_id = st.session_state.get("selected_trip_id")
     if trip_id is not None:
@@ -120,6 +122,22 @@ def _sync_query_params() -> None:
         st.query_params["summary_trip"] = str(sum_id)
     else:
         st.query_params.pop("summary_trip", None)
+
+
+def _pull_browser_history_changes() -> None:
+    """ブラウザの戻る(←)・進む(→)でURLが変わったときに画面状態を同期する."""
+    qp_page = st.query_params.get("page")
+    last_qp = st.session_state.get("_last_synced_qp_page")
+
+    if "current_page" not in st.session_state:
+        initial = qp_page if qp_page in VALID_PAGES else PAGE_HOME
+        st.session_state["current_page"] = initial
+        st.session_state["_last_synced_qp_page"] = qp_page
+    elif qp_page != last_qp:
+        # ブラウザの戻る・進むボタンが押されてURLのpageが変わった場合
+        target = qp_page if qp_page in VALID_PAGES else PAGE_HOME
+        st.session_state["current_page"] = target
+        st.session_state["_last_synced_qp_page"] = qp_page
 
 
 def _navigate_to(
@@ -151,10 +169,30 @@ def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> 
         _navigate_to(PAGE_HOME)
 
 
+def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
+    """旅行データ未作成のまま計画・Wishへ進んだ場合に、デフォルトの旅行データを自動作成する."""
+    today = date.today()
+    created = client.create_trip(
+        {
+            "title": "マイゆる旅",
+            "origin": "",
+            "destination": "",
+            "start_window": (today + timedelta(days=14)).isoformat(),
+            "end_window": (today + timedelta(days=28)).isoformat(),
+            "nights": 2,
+            "must_include_date": None,
+            "budget": 50000,
+        }
+    )
+    st.session_state["selected_trip_id"] = created["id"]
+    _sync_query_params()
+    return created
+
+
 def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
     today = date.today()
     with st.form(f"{key_prefix}_trip_form"):
-        title = st.text_input("旅行タイトル*", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
+        title = st.text_input("旅行タイトル（未記入でもOK）", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
         c1, c2 = st.columns(2)
         origin = c1.text_input("出発地", placeholder="例: 東京")
         destination = c2.text_input("目的地", placeholder="例: 京都")
@@ -172,19 +210,19 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
 
         submitted = st.form_submit_button("この条件で旅行を作成する", type="primary", use_container_width=True)
         if submitted:
-            if not title.strip():
-                st.error("旅行タイトルを入力してください。")
-                return
             if end_w < start_w:
                 st.error("終了日は開始日以降にしてください。")
                 return
             if use_must and not (start_w <= must_date <= end_w):
                 st.error("絶対にいたい日は出発可能期間内に設定してください。")
                 return
+            auto_title = title.strip() or (
+                f"{destination.strip()}ゆる旅" if destination.strip() else "マイゆる旅"
+            )
             try:
                 created = client.create_trip(
                     {
-                        "title": title.strip(),
+                        "title": auto_title,
                         "origin": origin.strip(),
                         "destination": destination.strip(),
                         "start_window": start_w.isoformat(),
@@ -229,7 +267,7 @@ def _render_trip_hero(trip: dict[str, Any]) -> None:
         <div class="trip-hero">
           <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
-            {html.escape(route_txt)}　|　{html.escape(date_txt)}　|　総予算: ¥{trip['budget']:,}
+            {html.escape(route_txt)} | {html.escape(date_txt)} | 総予算: ¥{trip['budget']:,}
           </div>
         </div>
         """,
@@ -237,24 +275,13 @@ def _render_trip_hero(trip: dict[str, Any]) -> None:
     )
 
 
-def _render_empty_subpage(client: ApiClient, key_prefix: str) -> None:
-    _render_back_home_bar("旅行データを作成してください", key_suffix=key_prefix)
-    st.info("まだ旅行データはありません（モックデータなし）。最初の旅行を作成して始めましょう！")
-    _render_create_trip_form(client, key_prefix)
-
-
 def main() -> None:
     client = ApiClient()
-    if "current_page" not in st.session_state:
-        qp_page = st.query_params.get("page")
-        st.session_state["current_page"] = (
-            qp_page
-            if qp_page in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
-            else PAGE_HOME
-        )
+    _pull_browser_history_changes()
+
     st.session_state.setdefault("plan_section", "bookings")
     st.session_state.setdefault("booking_category", "transport")
-    if st.session_state["current_page"] not in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}:
+    if st.session_state["current_page"] not in VALID_PAGES:
         st.session_state["current_page"] = PAGE_HOME
 
     healthy = client.health()
@@ -269,14 +296,15 @@ def main() -> None:
         st.stop()
 
     trip_map: dict[int, dict[str, Any]] = {t["id"]: t for t in trips}
-    if "selected_trip_id" not in st.session_state:
-        qp_trip = st.query_params.get("trip")
-        if qp_trip and qp_trip.isdigit() and int(qp_trip) in trip_map:
-            st.session_state["selected_trip_id"] = int(qp_trip)
-    if "summary_editing_trip_id" not in st.session_state:
-        qp_sum = st.query_params.get("summary_trip")
-        if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
-            st.session_state["summary_editing_trip_id"] = int(qp_sum)
+    qp_trip = st.query_params.get("trip")
+    if qp_trip and qp_trip.isdigit() and int(qp_trip) in trip_map:
+        st.session_state["selected_trip_id"] = int(qp_trip)
+    elif "selected_trip_id" not in st.session_state and trips:
+        st.session_state["selected_trip_id"] = trips[0]["id"]
+
+    qp_sum = st.query_params.get("summary_trip")
+    if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
+        st.session_state["summary_editing_trip_id"] = int(qp_sum)
 
     current_id = st.session_state.get("selected_trip_id")
     selected_id: int | None = current_id if current_id in trip_map else None
@@ -341,54 +369,20 @@ def main() -> None:
             _render_trip_hero(editing_trip)
         render_summary_page(client, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_HOME:
-        try:
-            all_visited = client.list_visited_regions()
-        except ApiClientError:
-            all_visited = []
-        render_home_header(trips, all_visited)
         if trip is not None:
             _render_trip_hero(trip)
-        else:
-            st.markdown(
-                """
-                <style>
-                  .st-key-home_new_trip_box [data-testid="stExpander"] {
-                    border-radius: 10px;
-                    border: 1px solid #E2E8F0;
-                    background-color: #F8FAFC;
-                  }
-                  .st-key-home_new_trip_box [data-testid="stExpander"] summary p {
-                    font-size: 1.02rem !important;
-                    font-weight: 600 !important;
-                    color: #0F172A !important;
-                  }
-                </style>
-                """,
-                unsafe_allow_html=True,
-            )
-            with st.container(key="home_new_trip_box"):
-                with st.expander("新しい旅行を作る", expanded=False):
-                    _render_create_trip_form(client, "home_new_trip")
-        render_home_page(
-            client,
-            trip,
-            trips,
-            on_navigate=_navigate_to,
-            all_visited=all_visited,
-        )
+        render_home_page(client, trip, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_PLAN:
         if trip is None:
-            _render_empty_subpage(client, "plan_onboarding")
-        else:
-            _render_trip_hero(trip)
-            render_plan_page(client, trip, on_navigate=_navigate_to)
+            trip = _ensure_default_trip(client)
+        _render_trip_hero(trip)
+        render_plan_page(client, trip, on_navigate=_navigate_to)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
-            _render_empty_subpage(client, "wish_onboarding")
-        else:
-            _render_trip_hero(trip)
-            _render_back_home_bar("Wish", key_suffix="wishlist")
-            render_wishlist_tab(client, trip, on_navigate=_navigate_to)
+            trip = _ensure_default_trip(client)
+        _render_trip_hero(trip)
+        _render_back_home_bar("Wish", key_suffix="wishlist")
+        render_wishlist_tab(client, trip, on_navigate=_navigate_to)
 
 
 if __name__ == "__main__":

@@ -188,27 +188,38 @@ def _build_search_url_for_mode(
 ) -> tuple[str, str]:
     orig_q = origin.strip() or "東京"
     dest_q = destination.strip() or "大阪"
+
     if "LCC" in mode or "航空" in mode:
-        q = f"Flights from {orig_q} to {dest_q} on {start_d.isoformat()} through {end_d.isoformat()}"
+        # Google Flightsは日本語の出発地・目的地・日付クエリを最も正確に解釈して一覧を表示できる
+        q = f"{orig_q}から{dest_q}への航空券 {start_d.isoformat()}から{end_d.isoformat()}"
         return (
             f"https://www.google.com/travel/flights?q={quote_plus(q)}&hl=ja",
-            "Google Flightsで探す",
+            "Google Flightsで最安便を予約",
         )
+
     if "バス" in mode:
-        q = f"{orig_q} {dest_q} 高速バス 最安"
+        # 高速バスドットコムの検索トップ（地名パラメータエラーが起きない公式入口）
         return (
-            f"https://www.google.com/search?q={quote_plus(q)}",
-            "高速バス最安を検索",
+            "https://www.kosokubus.com/",
+            "高速バスドットコムで検索・予約",
         )
+
     if "フェリー" in mode:
-        q = f"{orig_q} {dest_q} フェリー 料金"
         return (
-            f"https://www.google.com/search?q={quote_plus(q)}",
-            "フェリー料金を検索",
+            "https://www.ferry-net.com/",
+            "フェリー予約サイトで探す",
         )
+
+    if "新幹線" in mode:
+        return (
+            "https://www.eki-net.com/Personal/Top/Index",
+            "えきねっとで空席検索・予約",
+        )
+
     return (
-        f"https://transit.yahoo.co.jp/search/result?from={quote_plus(orig_q)}&to={quote_plus(dest_q)}",
-        "Yahoo!乗換案内で探す",
+        f"https://transit.yahoo.co.jp/search/result?from={quote_plus(orig_q)}&to={quote_plus(dest_q)}"
+        f"&y={start_d.year}&m={start_d.month:02d}&d={start_d.day:02d}",
+        "Yahoo!乗換案内で最安ルートを見る",
     )
 
 
@@ -505,13 +516,7 @@ def _build_lodging_search_urls(
 ) -> dict[str, str]:
     dest_clean = destination.strip() or "東京"
     nights = max(1, (end_d - start_d).days)
-    rakuten_travel = (
-        "https://search.travel.rakuten.co.jp/ds/undated/search"
-        f"?f_keyword={quote_plus(dest_clean)}"
-        f"&f_nen1={start_d.year}&f_tuki1={start_d.month}&f_hi1={start_d.day}"
-        f"&f_nen2={end_d.year}&f_tuki2={end_d.month}&f_hi2={end_d.day}"
-        "&f_sort=charge"
-    )
+    rakuten_travel = "https://travel.rakuten.co.jp/"
     jalan = (
         "https://www.jalan.net/uw/uwp2011/uww2011init.do"
         f"?keyword={quote_plus(dest_clean)}"
