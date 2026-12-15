@@ -76,6 +76,9 @@ class ApiClient:
     def get_summary(self, trip_id: int) -> dict[str, Any]:
         return self._request("GET", f"/api/trips/{trip_id}/summary")
 
+    def get_recommendations(self, trip_id: int) -> dict[str, Any]:
+        return self._request("GET", f"/api/trips/{trip_id}/recommendations")
+
     # --- Wish Items ---
     def list_wish_items(self, trip_id: int) -> list[dict[str, Any]]:
         return self._request("GET", f"/api/trips/{trip_id}/wish-items")

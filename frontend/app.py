@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import html
 from datetime import date, timedelta
+from typing import Any
 
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.itinerary import render_itinerary_tab
-from frontend.tabs.schedule_bookings import render_schedule_bookings_tab
-from frontend.tabs.summary import render_summary_tab
+from frontend.tabs.home import render_home_page
+from frontend.tabs.plan import render_plan_page
+from frontend.tabs.summary import format_trip_archive_label, render_summary_page
 from frontend.tabs.wishlist import render_wishlist_tab
+
+PAGE_HOME = "home"
+PAGE_PLAN = "plan"
+PAGE_WISHLIST = "wishlist"
+PAGE_SUMMARY = "summary"
 
 st.set_page_config(
     page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
-    page_icon="🎒",
     layout="wide",
 )
 
@@ -41,6 +46,52 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def _sync_query_params() -> None:
+    page = st.session_state.get("current_page", PAGE_HOME)
+    st.query_params["page"] = page
+
+    trip_id = st.session_state.get("selected_trip_id")
+    if trip_id is not None:
+        st.query_params["trip"] = str(trip_id)
+    else:
+        st.query_params.pop("trip", None)
+
+    sum_id = st.session_state.get("summary_editing_trip_id")
+    if sum_id is not None:
+        st.query_params["summary_trip"] = str(sum_id)
+    else:
+        st.query_params.pop("summary_trip", None)
+
+
+def _navigate_to(
+    page: str,
+    *,
+    plan_section: str | None = None,
+    booking_category: str | None = None,
+    summary_trip_id: int | None = None,
+    clear_summary_trip: bool = False,
+) -> None:
+    st.session_state["current_page"] = page
+    if plan_section is not None:
+        st.session_state["plan_section"] = plan_section
+    if booking_category is not None:
+        st.session_state["booking_category"] = booking_category
+    if clear_summary_trip:
+        st.session_state.pop("summary_editing_trip_id", None)
+    elif summary_trip_id is not None:
+        st.session_state["summary_editing_trip_id"] = summary_trip_id
+    _sync_query_params()
+    st.rerun()
+
+
+def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> None:
+    col_l, col_r = st.columns([4, 1.2])
+    if title:
+        col_l.subheader(title)
+    if col_r.button("← ホームへ戻る", key=f"back_home_btn_{key_suffix}", use_container_width=True):
+        _navigate_to(PAGE_HOME)
 
 
 def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
@@ -87,88 +138,15 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
                     }
                 )
                 st.session_state["selected_trip_id"] = created["id"]
+                _sync_query_params()
                 st.success("旅行を作成しました！")
                 st.rerun()
             except ApiClientError as exc:
                 st.error(str(exc))
 
 
-def main() -> None:
-    client = ApiClient()
-
-    with st.sidebar:
-        st.title("🎒 ゆる旅プランナー")
-        st.caption("安さ優先・時間軸なしの自由な旅行計画")
-
-        healthy = client.health()
-        if healthy:
-            st.success("API接続中 (SQLiteローカル保存)")
-        else:
-            st.error("API未接続 (`./run.sh` または uvicorn を起動してください)")
-            st.stop()
-
-        try:
-            trips = client.list_trips()
-        except ApiClientError as exc:
-            st.error(str(exc))
-            st.stop()
-
-        if trips:
-            trip_map = {t["id"]: t for t in trips}
-            trip_ids = list(trip_map.keys())
-            current_id = st.session_state.get("selected_trip_id")
-            if current_id not in trip_map:
-                current_id = trip_ids[0]
-                st.session_state["selected_trip_id"] = current_id
-
-            selected_id = st.selectbox(
-                "表示中の旅行",
-                options=trip_ids,
-                index=trip_ids.index(current_id),
-                format_func=lambda tid: f"{trip_map[tid]['title']} ({trip_map[tid]['nights']}泊)",
-                key="trip_selector",
-            )
-            st.session_state["selected_trip_id"] = selected_id
-        else:
-            selected_id = None
-
-        with st.expander("＋ 新しい旅行を作成", expanded=not bool(trips)):
-            _render_create_trip_form(client, "sidebar")
-
-        if selected_id is not None:
-            active_trip = trip_map[selected_id]
-            with st.expander("この旅行の設定・削除", expanded=False):
-                with st.form(f"update_trip_meta_{selected_id}"):
-                    new_title = st.text_input("タイトル", value=active_trip["title"])
-                    new_budget = st.number_input(
-                        "総予算 (円)", min_value=0, step=5000, value=int(active_trip["budget"])
-                    )
-                    if st.form_submit_button("保存"):
-                        if new_title.strip():
-                            client.update_trip(
-                                selected_id,
-                                {"title": new_title.strip(), "budget": int(new_budget)},
-                            )
-                            st.rerun()
-
-                if st.button("この旅行を削除", type="secondary", use_container_width=True):
-                    client.delete_trip(selected_id)
-                    st.session_state.pop("selected_trip_id", None)
-                    st.rerun()
-
-    if selected_id is None:
-        st.header("ようこそ！ 🎒 ゆる旅プランナーへ")
-        st.write(
-            "「期間の幅＋泊数」から最安日程を探し、時間軸なしのボードにウィッシュリストを放り込むだけの旅行計画アプリです。"
-        )
-        st.info("まだ旅行データはありません（モックデータなし）。最初の旅行を作成して始めましょう！")
-        _render_create_trip_form(client, "onboarding")
-        return
-
-    trip = trip_map[selected_id]
-    route_txt = (
-        f"{trip['origin'] or '出発地未定'} → {trip['destination'] or '目的地未定'}"
-    )
+def _render_trip_hero(trip: dict[str, Any]) -> None:
+    route_txt = f"{trip['origin'] or '出発地未定'} → {trip['destination'] or '目的地未定'}"
     if trip["confirmed_start_date"]:
         c_start = date.fromisoformat(trip["confirmed_start_date"])
         c_end = c_start + timedelta(days=int(trip["nights"]))
@@ -176,35 +154,166 @@ def main() -> None:
     else:
         date_txt = f"探索期間: {trip['start_window']} 〜 {trip['end_window']}（{trip['nights']}泊{trip['nights'] + 1}日 / 未確定）"
 
+    status = trip.get("status") or "計画中"
+    status_colors = {
+        "計画中": ("#DBEAFE", "#1D4ED8"),
+        "旅行中": ("#DCFCE7", "#15803D"),
+        "完了済み": ("#F1F5F9", "#475569"),
+    }
+    bg_col, fg_col = status_colors.get(status, ("#DBEAFE", "#1D4ED8"))
+    badge_html = (
+        f"<span style='background:{bg_col};color:{fg_col};padding:3px 10px;"
+        f"border-radius:999px;font-size:13px;font-weight:600;margin-left:10px;"
+        f"vertical-align:middle;'>{html.escape(status)}</span>"
+    )
+
     st.markdown(
         f"""
         <div class="trip-hero">
-          <h2>{html.escape(trip['title'])}</h2>
+          <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
-            ✈️ {html.escape(route_txt)}　|　📅 {html.escape(date_txt)}　|　💰 総予算: ¥{trip['budget']:,}
+            {html.escape(route_txt)}　|　{html.escape(date_txt)}　|　総予算: ¥{trip['budget']:,}
           </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    tab1, tab2, tab3, tab4 = st.tabs(
-        [
-            "📅 1. 日程＆予約",
-            "✨ 2. ウィッシュリスト",
-            "🗂️ 3. 旅行計画（予定）",
-            "🗺️ 4. 旅行まとめ",
-        ]
-    )
 
-    with tab1:
-        render_schedule_bookings_tab(client, trip)
-    with tab2:
-        render_wishlist_tab(client, trip)
-    with tab3:
-        render_itinerary_tab(client, trip)
-    with tab4:
-        render_summary_tab(client, trip)
+def _render_empty_subpage(client: ApiClient, key_prefix: str) -> None:
+    _render_back_home_bar("旅行データを作成してください", key_suffix=key_prefix)
+    st.info("まだ旅行データはありません（モックデータなし）。最初の旅行を作成して始めましょう！")
+    _render_create_trip_form(client, key_prefix)
+
+
+def main() -> None:
+    client = ApiClient()
+    if "current_page" not in st.session_state:
+        qp_page = st.query_params.get("page")
+        st.session_state["current_page"] = (
+            qp_page
+            if qp_page in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
+            else PAGE_HOME
+        )
+    st.session_state.setdefault("plan_section", "bookings")
+    st.session_state.setdefault("booking_category", "transport")
+    if st.session_state["current_page"] not in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}:
+        st.session_state["current_page"] = PAGE_HOME
+
+    healthy = client.health()
+    if not healthy:
+        st.error("API未接続 (`./run.sh` または uvicorn を起動してください)")
+        st.stop()
+
+    try:
+        trips = client.list_trips()
+    except ApiClientError as exc:
+        st.error(str(exc))
+        st.stop()
+
+    trip_map: dict[int, dict[str, Any]] = {t["id"]: t for t in trips}
+    if "selected_trip_id" not in st.session_state:
+        qp_trip = st.query_params.get("trip")
+        if qp_trip and qp_trip.isdigit() and int(qp_trip) in trip_map:
+            st.session_state["selected_trip_id"] = int(qp_trip)
+    if "summary_editing_trip_id" not in st.session_state:
+        qp_sum = st.query_params.get("summary_trip")
+        if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
+            st.session_state["summary_editing_trip_id"] = int(qp_sum)
+
+    current_id = st.session_state.get("selected_trip_id")
+    selected_id: int | None = current_id if current_id in trip_map else None
+    if selected_id is None and "trip" in st.query_params:
+        st.query_params.pop("trip", None)
+
+    with st.sidebar:
+        with st.expander("新しい旅行を設定", expanded=False):
+            _render_create_trip_form(client, "sidebar")
+
+        st.divider()
+        st.markdown("#### これまでの旅行の記録")
+        if not trips:
+            st.caption("まだ旅行の記録はありません。")
+        else:
+            status_options = ["計画中", "旅行中", "完了済み"]
+
+            def _on_sidebar_status_change(trip_id: int) -> None:
+                new_val = st.session_state[f"sidebar_trip_status_{trip_id}"]
+                try:
+                    client.update_trip(trip_id, {"status": new_val})
+                    st.session_state[f"home_trip_status_{trip_id}"] = new_val
+                    st.toast(f"ステータスを「{new_val}」に変更しました。")
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+            for t in trips:
+                tid = t["id"]
+                label = format_trip_archive_label(t)
+                t_status = t.get("status") or "計画中"
+                if t_status not in status_options:
+                    t_status = "計画中"
+                is_active = tid == selected_id
+                c_btn, c_stat = st.columns([1.7, 1.1])
+                if c_btn.button(
+                    f"{label}（{t['nights']}泊）",
+                    key=f"sidebar_trip_btn_{tid}",
+                    type="primary" if is_active else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_trip_id"] = tid
+                    _sync_query_params()
+                    st.rerun()
+                c_stat.selectbox(
+                    "状態",
+                    options=status_options,
+                    index=status_options.index(t_status),
+                    key=f"sidebar_trip_status_{tid}",
+                    label_visibility="collapsed",
+                    on_change=_on_sidebar_status_change,
+                    args=(tid,),
+                )
+
+    trip = trip_map[selected_id] if selected_id is not None else None
+    current_page = st.session_state["current_page"]
+
+    if current_page == PAGE_SUMMARY:
+        editing_id = st.session_state.get("summary_editing_trip_id")
+        editing_trip = trip_map.get(editing_id) if editing_id is not None else None
+        if editing_trip is not None:
+            _render_trip_hero(editing_trip)
+        render_summary_page(client, trips, on_navigate=_navigate_to)
+    elif current_page == PAGE_HOME:
+        if trip is not None:
+            _render_trip_hero(trip)
+        else:
+            st.markdown(
+                """
+                <style>
+                  .st-key-home_new_trip_box [data-testid="stExpander"] summary p {
+                    font-size: 1.5rem !important;
+                    font-weight: 600 !important;
+                  }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            with st.container(key="home_new_trip_box"):
+                with st.expander("新しい旅行を作る", expanded=True):
+                    _render_create_trip_form(client, "home_new_trip")
+        render_home_page(client, trip, trips, on_navigate=_navigate_to)
+    elif current_page == PAGE_PLAN:
+        if trip is None:
+            _render_empty_subpage(client, "plan_onboarding")
+        else:
+            _render_trip_hero(trip)
+            render_plan_page(client, trip, on_navigate=_navigate_to)
+    elif current_page == PAGE_WISHLIST:
+        if trip is None:
+            _render_empty_subpage(client, "wish_onboarding")
+        else:
+            _render_trip_hero(trip)
+            _render_back_home_bar("Wish", key_suffix="wishlist")
+            render_wishlist_tab(client, trip, on_navigate=_navigate_to)
 
 
 if __name__ == "__main__":
