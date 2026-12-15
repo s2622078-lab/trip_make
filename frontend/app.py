@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import html
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -18,6 +20,7 @@ PAGE_HOME = "home"
 PAGE_PLAN = "plan"
 PAGE_WISHLIST = "wishlist"
 PAGE_SUMMARY = "summary"
+HOME_ICON_PATH = Path(__file__).resolve().parent / "assets" / "home_icon.png"
 VALID_PAGES = {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
 
 st.set_page_config(
@@ -47,6 +50,60 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def _load_home_icon_data_uri() -> str:
+    """Return a base64 data URI for the sidebar home icon if present."""
+    if not HOME_ICON_PATH.is_file():
+        return ""
+    encoded = base64.b64encode(HOME_ICON_PATH.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _render_sidebar_home_button() -> None:
+    """Render the clickable home icon button at the top of the sidebar."""
+    icon_uri = _load_home_icon_data_uri()
+    bg_rule = (
+        f'background-image: url("{icon_uri}") !important;'
+        "background-repeat: no-repeat !important;"
+        "background-position: center !important;"
+        "background-size: 24px 24px !important;"
+        if icon_uri
+        else ""
+    )
+    st.markdown(
+        f"""
+        <style>
+          .st-key-sidebar_home_btn button {{
+            width: 42px !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 10px !important;
+            background-color: transparent !important;
+            box-shadow: none !important;
+            {bg_rule}
+            transition: background-color 0.14s ease, transform 0.12s ease;
+          }}
+          .st-key-sidebar_home_btn button:hover {{
+            background-color: rgba(15, 23, 42, 0.08) !important;
+            transform: translateY(-1px);
+          }}
+          .st-key-sidebar_home_btn button:focus-visible {{
+            outline: 2px solid #94A3B8 !important;
+            outline-offset: 2px;
+          }}
+          .st-key-sidebar_home_btn button p {{
+            display: none !important;
+          }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("", key="sidebar_home_btn", help="ホームへ戻る"):
+        st.session_state["home_show_trip_edit"] = False
+        _navigate_to(PAGE_HOME, clear_summary_trip=True)
 
 
 def _sync_query_params() -> None:
@@ -255,6 +312,7 @@ def main() -> None:
         st.query_params.pop("trip", None)
 
     with st.sidebar:
+        _render_sidebar_home_button()
         with st.expander("新しい旅行を設定", expanded=False):
             _render_create_trip_form(client, "sidebar")
 
