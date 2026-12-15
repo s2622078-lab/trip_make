@@ -48,10 +48,12 @@ def test_japan_map_compact_mode_renders_all_47_prefectures(isolated_api: TestCli
     visited = [{"region_code": "JP-26", "source": "manual"}]
 
     html_default = render_japan_map_html(visited, prefectures)
-    html_compact = render_japan_map_html(visited, prefectures, compact=True)
+    html_compact = render_japan_map_html(visited, prefectures, compact=True, borderless=True)
 
     assert "max-width: 680px;" in html_default
     assert "max-width: 480px;" in html_compact
+    assert "border: none;" in html_compact
+    assert "background: transparent;" in html_compact
     assert "達成状況: 1 / 47 都道府県" in html_compact
     for _, _, _, _, _, short in PREFECTURE_TILES:
         assert short in html_compact
@@ -64,9 +66,11 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert not at.exception
     assert at.session_state["current_page"] == "home"
 
-    # Sidebar contains only "新しい旅行を設定" (no nav buttons or trip selector)
+    # Sidebar contains top home icon button and "新しい旅行を設定" (no trip selector yet)
     assert len(at.sidebar.selectbox) == 0
-    assert [b.label for b in at.sidebar.button] == ["この条件で旅行を作成する"]
+    assert at.sidebar.button[0].key == "sidebar_home_btn"
+    assert [b.label for b in at.sidebar.button] == ["", "この条件で旅行を作成する"]
+    assert any("data:image/png;base64," in m.value for m in at.sidebar.markdown)
     assert len(at.sidebar.expander) == 1
     assert at.sidebar.expander[0].label == "新しい旅行を設定"
 
@@ -75,13 +79,12 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert at.button(key="home_go_wishlist_btn").label == "Wish"
     assert at.button(key="home_go_summary_btn").label == "まとめ一覧へ →"
 
-    # Clicking 計画 jumps to the Plan page
+    # Clicking 計画 jumps to the Plan page, and sidebar top icon returns Home
     at.button(key="home_go_plan_btn").click().run()
     assert not at.exception
     assert at.session_state["current_page"] == "plan"
 
-    # Clicking ← ホームへ戻る returns Home, and clicking Wish jumps to Wish
-    at.button(key="back_home_btn_plan_onboarding").click().run()
+    at.button(key="sidebar_home_btn").click().run()
     assert not at.exception
     assert at.session_state["current_page"] == "home"
 
@@ -89,9 +92,14 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert not at.exception
     assert at.session_state["current_page"] == "wishlist"
 
+    # Clicking sidebar top icon from Wishlist also returns Home
+    at.button(key="sidebar_home_btn").click().run()
+    assert not at.exception
+    assert at.session_state["current_page"] == "home"
+
     # Creating a trip from the sidebar "新しい旅行を設定" form works
     at.sidebar.text_input[0].input("秋の京都ゆる旅")
-    at.sidebar.button[0].click().run()
+    [b for b in at.sidebar.button if b.label == "この条件で旅行を作成する"][0].click().run()
     assert not at.exception
     trips = isolated_api.get("/api/trips").json()
     assert len(trips) == 1
@@ -368,3 +376,47 @@ def test_plan_recommendations_quick_register(isolated_api: TestClient) -> None:
     assert len(bookings) == 2
     assert any(b["type"] == "宿" for b in bookings)
     assert any("高速バス" in b["title"] or b["type"] in ("飛行機", "新幹線") for b in bookings)
+
+
+def test_home_title_and_notion_gallery_cards_with_photos(isolated_api: TestClient) -> None:
+    from io import BytesIO
+    from PIL import Image
+
+    at_empty = AppTest.from_file(APP_PATH, default_timeout=15)
+    at_empty.run()
+    assert not at_empty.exception
+    empty_md = "\n".join(m.value for m in at_empty.markdown)
+    assert '<h1 class="tm-page-title">trip make</h1>' in empty_md
+    assert "ギャラリー" in empty_md
+    assert "tm-sample-card" in empty_md
+
+    trip = isolated_api.post(
+        "/api/trips",
+        json={
+            "title": "札幌グルメ旅",
+            "origin": "東京",
+            "destination": "札幌",
+            "start_window": "2026-11-10",
+            "end_window": "2026-11-15",
+            "nights": 2,
+            "confirmed_start_date": "2026-11-11",
+            "budget": 55000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), color=(120, 180, 240)).save(buf, format="JPEG")
+    isolated_api.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("sapporo.jpg", buf.getvalue(), "image/jpeg")},
+    )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+    assert not at.exception
+    rendered_md = "\n".join(m.value for m in at.markdown)
+    assert '<h1 class="tm-page-title">trip make</h1>' in rendered_md
+    assert "11/11 札幌" in rendered_md
+    assert "data:image/jpeg;base64," in rendered_md
+    assert "tm-new-slot-card" in rendered_md

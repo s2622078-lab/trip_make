@@ -69,6 +69,7 @@ def render_japan_map_html(
     visited_regions: list[dict[str, Any]],
     prefectures: list[dict[str, Any]],
     compact: bool = False,
+    borderless: bool = False,
 ) -> str:
     """Return a self-contained HTML+SVG string rendering the 47-prefecture Japan map."""
     name_by_code = {p["code"]: p["name"] for p in prefectures}
@@ -122,8 +123,11 @@ def render_japan_map_html(
 
     visited_count = len(sources_by_code)
 
-    body_pad = "4px" if compact else "8px"
-    card_pad = "10px 12px" if compact else "14px 16px"
+    body_pad = "0px" if borderless else ("4px" if compact else "8px")
+    card_bg = "transparent" if borderless else "#FFFFFF"
+    card_border = "none" if borderless else "1px solid #E2E8F0"
+    card_radius = "0" if borderless else "14px"
+    card_pad = "0" if borderless else ("10px 12px" if compact else "14px 16px")
     legend_gap = "10px" if compact else "16px"
     legend_mb = "8px" if compact else "10px"
     legend_fs = "12px" if compact else "13px"
@@ -143,9 +147,9 @@ def render_japan_map_html(
           color: #1E293B;
         }}
         .map-card {{
-          background: #FFFFFF;
-          border: 1px solid #E2E8F0;
-          border-radius: 14px;
+          background: {card_bg};
+          border: {card_border};
+          border-radius: {card_radius};
           padding: {card_pad};
         }}
         .legend {{
