@@ -66,9 +66,11 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert not at.exception
     assert at.session_state["current_page"] == "home"
 
-    # Sidebar contains only "新しい旅行を設定" (no nav buttons or trip selector)
+    # Sidebar contains top home icon button and "新しい旅行を設定" (no trip selector yet)
     assert len(at.sidebar.selectbox) == 0
-    assert [b.label for b in at.sidebar.button] == ["この条件で旅行を作成する"]
+    assert at.sidebar.button[0].key == "sidebar_home_btn"
+    assert [b.label for b in at.sidebar.button] == ["", "この条件で旅行を作成する"]
+    assert any("data:image/png;base64," in m.value for m in at.sidebar.markdown)
     assert len(at.sidebar.expander) == 1
     assert at.sidebar.expander[0].label == "新しい旅行を設定"
 
@@ -77,13 +79,12 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert at.button(key="home_go_wishlist_btn").label == "Wish"
     assert at.button(key="home_go_summary_btn").label == "まとめ一覧へ →"
 
-    # Clicking 計画 jumps to the Plan page
+    # Clicking 計画 jumps to the Plan page, and sidebar top icon returns Home
     at.button(key="home_go_plan_btn").click().run()
     assert not at.exception
     assert at.session_state["current_page"] == "plan"
 
-    # Clicking ← ホームへ戻る returns Home, and clicking Wish jumps to Wish
-    at.button(key="back_home_btn_plan_onboarding").click().run()
+    at.button(key="sidebar_home_btn").click().run()
     assert not at.exception
     assert at.session_state["current_page"] == "home"
 
@@ -91,9 +92,14 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert not at.exception
     assert at.session_state["current_page"] == "wishlist"
 
+    # Clicking sidebar top icon from Wishlist also returns Home
+    at.button(key="sidebar_home_btn").click().run()
+    assert not at.exception
+    assert at.session_state["current_page"] == "home"
+
     # Creating a trip from the sidebar "新しい旅行を設定" form works
     at.sidebar.text_input[0].input("秋の京都ゆる旅")
-    at.sidebar.button[0].click().run()
+    [b for b in at.sidebar.button if b.label == "この条件で旅行を作成する"][0].click().run()
     assert not at.exception
     trips = isolated_api.get("/api/trips").json()
     assert len(trips) == 1
