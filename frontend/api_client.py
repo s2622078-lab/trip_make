@@ -156,3 +156,53 @@ class ApiClient:
 
     def delete_visited_region(self, region_id: int) -> None:
         self._request("DELETE", f"/api/visited-regions/{region_id}")
+
+    # --- Collaboration & Sharing ---
+    def get_trip_share(self, trip_id: int) -> dict[str, Any]:
+        return self._request("GET", f"/api/trips/{trip_id}/share")
+
+    def join_trip(
+        self, share_code: str, member_name: str, role: str = "メンバー"
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/trips/join",
+            json={"share_code": share_code, "member_name": member_name, "role": role},
+        )
+
+    def list_members(self, trip_id: int) -> list[dict[str, Any]]:
+        return self._request("GET", f"/api/trips/{trip_id}/members")
+
+    def add_member(
+        self, trip_id: int, name: str, role: str = "メンバー"
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/trips/{trip_id}/members",
+            json={"name": name, "role": role},
+        )
+
+    def update_member(
+        self, trip_id: int, member_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._request(
+            "PATCH", f"/api/trips/{trip_id}/members/{member_id}", json=payload
+        )
+
+    def delete_member(self, trip_id: int, member_id: int) -> None:
+        self._request("DELETE", f"/api/trips/{trip_id}/members/{member_id}")
+
+    def list_comments(self, trip_id: int) -> list[dict[str, Any]]:
+        return self._request("GET", f"/api/trips/{trip_id}/comments")
+
+    def add_comment(
+        self, trip_id: int, author_name: str, body: str
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/trips/{trip_id}/comments",
+            json={"author_name": author_name, "body": body},
+        )
+
+    def delete_comment(self, trip_id: int, comment_id: int) -> None:
+        self._request("DELETE", f"/api/trips/{trip_id}/comments/{comment_id}")

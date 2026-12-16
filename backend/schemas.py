@@ -15,6 +15,7 @@ RegionSource = Literal["exif", "manual"]
 CollageTemplate = Literal["grid", "polaroid", "magazine"]
 CollageTheme = Literal["light", "cream", "dark"]
 TripStatus = Literal["計画中", "旅行中", "完了済み"]
+MemberRole = Literal["幹事", "メンバー"]
 
 
 # --- Trips ---
@@ -74,6 +75,7 @@ class TripResponse(BaseModel):
     confirmed_start_date: Optional[str]
     budget: int
     status: str = "計画中"
+    share_code: str = ""
     created_at: str
 
 
@@ -340,3 +342,57 @@ class TripRecommendationResponse(BaseModel):
     transport_options: list[TransportRecommendation]
     lodging_options: list[LodgingRecommendation]
     disclaimer: str
+
+
+# --- Collaboration & Sharing ---
+
+
+class TripMemberCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    role: MemberRole = "メンバー"
+
+
+class TripMemberUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    role: Optional[MemberRole] = None
+
+
+class TripMemberResponse(BaseModel):
+    id: int
+    trip_id: int
+    name: str
+    role: str
+    joined_at: str
+
+
+class TripJoinRequest(BaseModel):
+    share_code: str = Field(min_length=1, max_length=32)
+    member_name: str = Field(min_length=1, max_length=60)
+    role: MemberRole = "メンバー"
+
+
+class TripJoinResponse(BaseModel):
+    trip: TripResponse
+    member: TripMemberResponse
+
+
+class TripCommentCreate(BaseModel):
+    author_name: str = Field(min_length=1, max_length=60)
+    body: str = Field(min_length=1, max_length=1000)
+
+
+class TripCommentResponse(BaseModel):
+    id: int
+    trip_id: int
+    author_name: str
+    body: str
+    created_at: str
+
+
+class TripShareInfoResponse(BaseModel):
+    trip_id: int
+    title: str
+    share_code: str
+    member_count: int
+    members: list[TripMemberResponse]
+    share_summary_text: str
