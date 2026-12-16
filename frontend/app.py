@@ -8,6 +8,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import pydeck as pdk
+import requests
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
@@ -50,6 +52,112 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+@st.cache_data(ttl=3600)
+def _geocode_place(place_name: str, token: str) -> tuple[float, float] | None:
+    if not place_name.strip():
+        return None
+    url = f"https://api.mapbox.com/geocoding/v5/mapbox.places/{requests.utils.quote(place_name)}.json"
+    res = requests.get(
+        url,
+        params={"access_token": token, "language": "ja", "limit": 1},
+        timeout=10,
+    )
+    res.raise_for_status()
+    features = res.json().get("features", [])
+    if not features:
+        return None
+    lon, lat = features[0]["center"]
+    return float(lon), float(lat)
+
+
+@st.cache_data(ttl=3600)
+def _fetch_mapbox_route(
+    origin_lonlat: tuple[float, float],
+    dest_lonlat: tuple[float, float],
+    token: str,
+) -> list[list[float]]:
+    coords = f"{origin_lonlat[0]},{origin_lonlat[1]};{dest_lonlat[0]},{dest_lonlat[1]}"
+    url = f"https://api.mapbox.com/directions/v5/mapbox/driving/{coords}"
+    res = requests.get(
+        url,
+        params={"access_token": token, "geometries": "geojson", "overview": "full"},
+        timeout=10,
+    )
+    res.raise_for_status()
+    routes = res.json().get("routes", [])
+    if not routes:
+        return [list(origin_lonlat), list(dest_lonlat)]
+    return routes[0]["geometry"]["coordinates"]
+
+
+def _render_plan_route_map(trip: dict[str, Any]) -> None:
+    """計画ページの下部にMapboxルート地図を表示する."""
+    st.divider()
+    st.subheader("移動ルートマップ")
+    
+    token = st.secrets.get("MAPBOX_API_KEY", "")
+    if not token:
+        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定するとルート地図が表示されます。")
+        return
+
+    origin = (trip.get("origin") or "").strip()
+    destination = (trip.get("destination") or "").strip()
+    if not origin or not destination:
+        st.caption("出発地と目的地を設定すると、ここにルートが表示されます。")
+        return
+
+    try:
+        start = _geocode_place(origin, token)
+        end = _geocode_place(destination, token)
+    except requests.RequestException as exc:
+        st.warning(f"位置情報の取得に失敗しました: {exc}")
+        return
+
+    if not start or not end:
+        st.warning(f"「{origin}」または「{destination}」の位置が見つかりませんでした。")
+        return
+
+    try:
+        path = _fetch_mapbox_route(start, end, token)
+    except requests.RequestException:
+        path = [list(start), list(end)]
+
+    path_layer = pdk.Layer(
+        "PathLayer",
+        data=[{"path": path, "name": f"{origin} → {destination}"}],
+        get_path="path",
+        get_color=[29, 78, 216, 220],
+        width_scale=20,
+        width_min_pixels=4,
+    )
+    point_layer = pdk.Layer(
+        "ScatterplotLayer",
+        data=[
+            {"position": list(start), "name": f"出発: {origin}", "color": [16, 185, 129, 255]},
+            {"position": list(end), "name": f"到着: {destination}", "color": [239, 68, 68, 255]},
+        ],
+        get_position="position",
+        get_fill_color="color",
+        get_radius=800,
+        radius_min_pixels=6,
+        radius_max_pixels=12,
+    )
+
+    view_state = pdk.ViewState(
+        longitude=(start[0] + end[0]) / 2,
+        latitude=(start[1] + end[1]) / 2,
+        zoom=6,
+    )
+    deck = pdk.Deck(
+        layers=[path_layer, point_layer],
+        initial_view_state=view_state,
+        map_style="mapbox://styles/mapbox/streets-v12",
+        api_keys={"mapbox": token},
+        tooltip={"text": "{name}"},
+    )
+    st.pydeck_chart(deck, use_container_width=True)
 
 
 def _load_home_icon_data_uri() -> str:
@@ -134,7 +242,6 @@ def _pull_browser_history_changes() -> None:
         st.session_state["current_page"] = initial
         st.session_state["_last_synced_qp_page"] = qp_page
     elif qp_page != last_qp:
-        # ブラウザの戻る・進むボタンが押されてURLのpageが変わった場合
         target = qp_page if qp_page in VALID_PAGES else PAGE_HOME
         st.session_state["current_page"] = target
         st.session_state["_last_synced_qp_page"] = qp_page
@@ -377,6 +484,7 @@ def main() -> None:
             trip = _ensure_default_trip(client)
         _render_trip_hero(trip)
         render_plan_page(client, trip, on_navigate=_navigate_to)
+        _render_plan_route_map(trip)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
             trip = _ensure_default_trip(client)
