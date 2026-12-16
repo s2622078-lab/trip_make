@@ -67,12 +67,12 @@ def render_wishlist_tab(
         ):
             on_navigate("plan", plan_section="bookings")
 
-    st.subheader("ウィッシュリスト（SNS動画ストック・行きたい場所）")
+    st.subheader("ウィッシュリスト")
     st.caption("インスタのリール動画やTikTok、Googleマップの共有リンクを貼るだけで、スポット＆動画メモをまとめて保存できます。")
 
     # ぺこベル風：SNS動画・共有リンクのワンタップ保存ボックス
     with st.container(border=True):
-        st.markdown("#### SNS動画・投稿をそのまま保存（ぺこベル風ストック）")
+        st.markdown("#### SNS動画・投稿をそのまま保存")
         share_text = st.text_area(
             "Instagram / TikTok / Googleマップの「リンクをコピー」または共有テキストを貼り付け",
             placeholder="例: 京都の隠れ家カフェ〇〇 https://www.instagram.com/reel/...",
