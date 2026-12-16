@@ -6,6 +6,7 @@ import base64
 import html
 from collections import defaultdict
 from datetime import date
+from pathlib import Path
 from typing import Any, Callable
 
 import streamlit as st
@@ -37,7 +38,7 @@ def render_home_header(
     """Render the top-level 'trip make' page header without emojis."""
     visited_codes = {v["region_code"] for v in all_visited}
     st.markdown(
-        f"""
+        """
         <style>
           .tm-page-header {{
             display: flex;
@@ -99,7 +100,40 @@ def render_home_header(
     )
 
 
+@st.cache_data
+def _load_icon_b64(filename: str) -> str:
+    icon_path = Path(__file__).resolve().parent.parent / "assets" / filename
+    if not icon_path.is_file():
+        return ""
+    return base64.b64encode(icon_path.read_bytes()).decode("ascii")
+
+
+def _build_button_icon_css(key: str, b64: str) -> str:
+    if not b64:
+        return ""
+    return f"""
+      .st-key-{key} button {{
+        gap: 14px !important;
+      }}
+      .st-key-{key} button::before {{
+        content: "";
+        display: inline-block;
+        width: 40px;
+        height: 40px;
+        flex-shrink: 0;
+        background-image: url("data:image/png;base64,{b64}");
+        background-size: contain;
+        background-repeat: no-repeat;
+        background-position: center;
+      }}
+    """
+
+
 def _inject_home_styles() -> None:
+    plan_icon_css = _build_button_icon_css("home_go_plan_btn", _load_icon_b64("目的地アイコン2.png"))
+    wish_icon_css = _build_button_icon_css(
+        "home_go_wishlist_btn", _load_icon_b64("地図マーカーのアイコン素材2.png")
+    )
     st.markdown(
         """
         <style>
@@ -341,6 +375,8 @@ def _inject_home_styles() -> None:
         """,
         unsafe_allow_html=True,
     )
+    if plan_icon_css or wish_icon_css:
+        st.markdown(f"<style>{plan_icon_css}{wish_icon_css}</style>", unsafe_allow_html=True)
 
 
 def _photo_data_uri(client: ApiClient, photo: dict[str, Any]) -> str | None:
