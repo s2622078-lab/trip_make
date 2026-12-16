@@ -11,7 +11,11 @@ import streamlit.components.v1 as components
 
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
-from frontend.tabs.dialogs import open_delete_photos_dialog, open_delete_trip_dialog
+from frontend.tabs.dialogs import (
+    open_delete_photos_dialog,
+    open_delete_trip_dialog,
+    open_photo_preview_dialog,
+)
 
 TEMPLATE_OPTIONS = {
     "grid": "グリッド（最大9枚・正方形）",
@@ -266,12 +270,36 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             open_delete_photos_dialog(client, [ph["id"] for ph in photos], trip_id)
 
         cols = st.columns(4)
+        photo_btn_css: list[str] = []
         for idx, ph in enumerate(photos):
             with cols[idx % 4]:
                 with st.container(border=True):
                     st.checkbox("選択", key=f"sel_photo_{ph['id']}")
                     img_bytes = client.fetch_photo_bytes(ph["image_url"])
-                    st.image(img_bytes, use_container_width=True)
+                    import base64
+                    b64 = base64.b64encode(img_bytes).decode("ascii")
+                    pid = ph["id"]
+                    photo_btn_css.append(
+                        f"""
+                        .st-key-summary_zoom_photo_{pid} button {{
+                          width: 100% !important;
+                          height: 150px !important;
+                          min-height: 150px !important;
+                          padding: 0 !important;
+                          border-radius: 8px !important;
+                          border: 1px solid #E2E8F0 !important;
+                          background-image: url("data:image/jpeg;base64,{b64}") !important;
+                          background-size: cover !important;
+                          background-position: center !important;
+                          background-color: transparent !important;
+                        }}
+                        .st-key-summary_zoom_photo_{pid} button p {{
+                          display: none !important;
+                        }}
+                        """
+                    )
+                    if st.button(" ", key=f"summary_zoom_photo_{pid}", use_container_width=True):
+                        open_photo_preview_dialog(client, ph)
                     day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
                     loc_lbl = ph["detected_region_name"] or "位置情報なし"
                     st.caption(f"{ph['original_filename']}\n{day_lbl} | {loc_lbl}")
@@ -279,6 +307,8 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                         client.delete_photo(ph["id"])
                         st.session_state.pop(f"sel_photo_{ph['id']}", None)
                         st.rerun()
+        if photo_btn_css:
+            st.markdown(f"<style>{''.join(photo_btn_css)}</style>", unsafe_allow_html=True)
 
     st.divider()
     st.subheader("2. SNS用コラージュ自動生成")
