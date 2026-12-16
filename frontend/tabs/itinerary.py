@@ -90,13 +90,43 @@ def _render_booking_card_in_day(
     )
 
     with st.container(border=True):
+        slot_prefix = f"[{meal_slot}] " if is_meal else ""
         prefix = "予約済み" if (is_lodging or is_meal) else booking["type"]
         date_txt = f" | {booking['date']}" if booking.get("date") else ""
-        st.markdown(f"**[{prefix}] {booking['title']}**（¥{booking['cost']:,}{date_txt}）")
+        st.markdown(
+            f"**{slot_prefix}[{prefix}] {booking['title']}**（¥{booking['cost']:,}{date_txt}）"
+        )
         if display_memo:
             st.caption(display_memo)
         if booking.get("booking_url"):
             st.markdown(f"[予約リンクを開く]({booking['booking_url']})")
+
+        if is_meal:
+            inline_b_slot_key = f"meal_slot_sel_booking_{scope_key}_{bid}"
+
+            def _on_booking_slot_change(
+                b_id: int = bid,
+                s_key: str = inline_b_slot_key,
+                ed_key: str = f"eb_meal_slot_{scope_key}_{bid}",
+                cur_memo: str = display_memo,
+            ) -> None:
+                chosen = st.session_state[s_key]
+                try:
+                    client.update_booking(
+                        b_id, {"memo": format_meal_slot_memo(chosen, cur_memo)}
+                    )
+                    st.session_state[ed_key] = chosen
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+            st.selectbox(
+                "食事の区分",
+                options=MEAL_SLOT_NAMES,
+                index=MEAL_SLOT_NAMES.index(meal_slot),
+                key=inline_b_slot_key,
+                label_visibility="collapsed",
+                on_change=_on_booking_slot_change,
+            )
 
         btn_c1, btn_c2 = st.columns(2)
         if btn_c1.button(
@@ -224,6 +254,9 @@ def _render_booking_card_in_day(
                         try:
                             client.update_booking(bid, payload)
                             st.session_state[edit_flag_key] = False
+                            st.session_state.pop(
+                                f"meal_slot_sel_booking_{scope_key}_{bid}", None
+                            )
                             st.toast("予約項目を更新しました。")
                             st.rerun()
                         except ApiClientError as exc:
@@ -253,13 +286,41 @@ def _render_wish_card_in_day(
     prefix = "[候補] " if is_lodging else ""
 
     with st.container(border=True):
+        slot_prefix = f"[{meal_slot}] " if is_meal else ""
         st.markdown(
-            f"**{prefix}{item['name']}**（¥{item['estimated_cost']:,}{area_txt}{tier_txt}）"
+            f"**{slot_prefix}{prefix}{item['name']}**（¥{item['estimated_cost']:,}{area_txt}{tier_txt}）"
         )
         if display_memo:
             st.caption(display_memo)
         if item.get("url"):
             st.markdown(f"[リンクを開く]({item['url']})")
+
+        if is_meal:
+            inline_w_slot_key = f"meal_slot_sel_wish_{current_day}_{wid}"
+
+            def _on_wish_slot_change(
+                w_id: int = wid,
+                s_key: str = inline_w_slot_key,
+                ed_key: str = f"ew_meal_slot_{current_day}_{wid}",
+                cur_memo: str = display_memo,
+            ) -> None:
+                chosen = st.session_state[s_key]
+                try:
+                    client.update_wish_item(
+                        w_id, {"memo": format_meal_slot_memo(chosen, cur_memo)}
+                    )
+                    st.session_state[ed_key] = chosen
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+            st.selectbox(
+                "食事の区分",
+                options=MEAL_SLOT_NAMES,
+                index=MEAL_SLOT_NAMES.index(meal_slot),
+                key=inline_w_slot_key,
+                label_visibility="collapsed",
+                on_change=_on_wish_slot_change,
+            )
 
         act1, act2 = st.columns(2)
         if act1.button(
@@ -404,6 +465,9 @@ def _render_wish_card_in_day(
                         try:
                             client.update_wish_item(wid, update_payload)
                             st.session_state[edit_flag_key] = False
+                            st.session_state.pop(
+                                f"meal_slot_sel_wish_{current_day}_{wid}", None
+                            )
                             st.toast("日程項目を更新しました。")
                             st.rerun()
                         except ApiClientError as exc:
@@ -423,7 +487,7 @@ def _render_section_add_button_and_form(
     wish_category: str | None,
     booking_type: str,
     allow_booked_toggle: bool = True,
-    meal_slot: str | None = None,
+    enable_meal_slot_select: bool = False,
 ) -> None:
     """Render a dedicated '+ 追加' button and category-free inline form for one section."""
     trip_id = trip["id"]
@@ -447,6 +511,15 @@ def _render_section_add_button_and_form(
                 placeholder=placeholder,
                 key=f"add_title_{section_slug}_{trip_id}_{day_num}",
             )
+            if enable_meal_slot_select:
+                chosen_meal_slot = st.selectbox(
+                    "時間帯（朝・昼・夜・その他）",
+                    options=MEAL_SLOT_NAMES,
+                    index=1,
+                    key=f"add_meal_slot_{section_slug}_{trip_id}_{day_num}",
+                )
+            else:
+                chosen_meal_slot = None
             if wish_category is not None:
                 ac1, ac2 = st.columns([1.3, 1])
                 cost_val = ac1.number_input(
@@ -507,8 +580,8 @@ def _render_section_add_button_and_form(
                     st.error(f"{name_label.rstrip('*')}を入力してください。")
                 else:
                     final_memo = (
-                        format_meal_slot_memo(meal_slot, memo_val)
-                        if meal_slot is not None
+                        format_meal_slot_memo(chosen_meal_slot, memo_val)
+                        if chosen_meal_slot is not None
                         else memo_val.strip()
                     )
                     try:
@@ -616,51 +689,44 @@ def _render_day_column(
             booking_type="宿",
         )
 
-        # 2. Meals split into 朝 / 昼 / 夜 / その他
-        food_bookings = [b for b in day_bookings if b["type"] == "食事"]
-        food_items = [w for w in day_wishes if w["category"] == "食"]
-
-        meals_by_slot: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {
-            slot_jp: ([], []) for slot_jp, _ in MEAL_SLOTS
-        }
-        for fb in food_bookings:
-            slot_jp, _ = parse_meal_slot_memo(fb.get("memo"))
-            meals_by_slot[slot_jp][0].append(fb)
-        for fw in food_items:
-            slot_jp, _ = parse_meal_slot_memo(fw.get("memo"))
-            meals_by_slot[slot_jp][1].append(fw)
-
-        meal_placeholders = {
-            "朝": "例: ホテル朝食 / 朝市カフェ",
-            "昼": "例: 〇〇食堂 / 海鮮丼ランチ",
-            "夜": "例: 居酒屋〇〇 / もつ鍋ディナー",
-            "その他": "例: 抹茶パフェ / 食べ歩きカフェ",
-        }
+        # 2. Meals (single '+ 食事を追加' button with 朝/昼/夜/その他 pulldown, sorted chronologically)
+        food_bookings = sorted(
+            [b for b in day_bookings if b["type"] == "食事"],
+            key=lambda b: (
+                MEAL_SLOT_NAMES.index(parse_meal_slot_memo(b.get("memo"))[0]),
+                b["id"],
+            ),
+        )
+        food_items = sorted(
+            [w for w in day_wishes if w["category"] == "食"],
+            key=lambda w: (
+                MEAL_SLOT_NAMES.index(parse_meal_slot_memo(w.get("memo"))[0]),
+                w["id"],
+            ),
+        )
 
         st.markdown("**食事**")
-        for slot_jp, slot_slug in MEAL_SLOTS:
-            slot_bookings, slot_wishes = meals_by_slot[slot_jp]
-            if slot_bookings or slot_wishes:
-                st.caption(f"食事（{slot_jp}）")
-            for fb in slot_bookings:
-                _render_booking_card_in_day(
-                    client, fb, trip, scope_key=f"day{day_num}", total_days=total_days
-                )
-            for fw in slot_wishes:
-                _render_wish_card_in_day(client, fw, day_num, total_days)
-            _render_section_add_button_and_form(
-                client,
-                trip,
-                day_num,
-                day_date,
-                section_slug=f"meal_{slot_slug}",
-                button_label=f"＋ 食事（{slot_jp}）を追加",
-                name_label=f"店名・食事名（{slot_jp}）*",
-                placeholder=meal_placeholders[slot_jp],
-                wish_category="食",
-                booking_type="食事",
-                meal_slot=slot_jp,
+        if not food_bookings and not food_items:
+            st.caption("まだ入っていません")
+        for fb in food_bookings:
+            _render_booking_card_in_day(
+                client, fb, trip, scope_key=f"day{day_num}", total_days=total_days
             )
+        for fw in food_items:
+            _render_wish_card_in_day(client, fw, day_num, total_days)
+        _render_section_add_button_and_form(
+            client,
+            trip,
+            day_num,
+            day_date,
+            section_slug="meal",
+            button_label="＋ 食事を追加",
+            name_label="店名・食事名*",
+            placeholder="例: 〇〇食堂 / 海鮮丼ランチ / 居酒屋〇〇",
+            wish_category="食",
+            booking_type="食事",
+            enable_meal_slot_select=True,
+        )
 
         # 3. Places & Activities
         spot_items = [w for w in day_wishes if w["category"] in ("場所", "体験")]
