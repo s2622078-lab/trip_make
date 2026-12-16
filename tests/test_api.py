@@ -505,3 +505,78 @@ def test_trip_collaboration_share_join_members_and_comments(client: TestClient) 
     assert client.delete(f"/api/trips/{tid}/comments/{comments[0]['id']}").status_code == 204
     assert client.delete(f"/api/trips/{tid}/members/{m1.json()['id']}").status_code == 204
     assert len(client.get(f"/api/trips/{tid}/members").json()) == 2
+
+
+def test_trip_summary_header_photo_selection_and_cleanup(client: TestClient) -> None:
+    trip1 = client.post(
+        "/api/trips",
+        json={
+            "title": "長崎ヘッダーテスト旅",
+            "origin": "東京",
+            "destination": "長崎",
+            "start_window": "2026-11-01",
+            "end_window": "2026-11-05",
+            "nights": 2,
+            "budget": 45000,
+        },
+    ).json()
+    trip2 = client.post(
+        "/api/trips",
+        json={
+            "title": "別旅行",
+            "origin": "東京",
+            "destination": "仙台",
+            "start_window": "2026-11-10",
+            "end_window": "2026-11-12",
+            "nights": 1,
+            "budget": 25000,
+        },
+    ).json()
+    tid = trip1["id"]
+    assert trip1["header_photo_id"] is None
+    assert trip1["header_image_url"] is None
+
+    buf1, buf2 = BytesIO(), BytesIO()
+    Image.new("RGB", (120, 90), color=(10, 120, 220)).save(buf1, format="JPEG")
+    Image.new("RGB", (120, 90), color=(220, 100, 40)).save(buf2, format="JPEG")
+    p1 = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("first.jpg", buf1.getvalue(), "image/jpeg")},
+    ).json()
+    p2 = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("second.jpg", buf2.getvalue(), "image/jpeg")},
+    ).json()
+    other_p = client.post(
+        f"/api/trips/{trip2['id']}/photos",
+        files={"file": ("other.jpg", buf1.getvalue(), "image/jpeg")},
+    ).json()
+
+    # Reject photo from another trip
+    bad = client.patch(f"/api/trips/{tid}", json={"header_photo_id": other_p["id"]})
+    assert bad.status_code == 404
+
+    # Set p1 as header photo
+    upd = client.patch(f"/api/trips/{tid}", json={"header_photo_id": p1["id"]})
+    assert upd.status_code == 200
+    assert upd.json()["header_photo_id"] == p1["id"]
+    assert upd.json()["header_image_url"] == p1["image_url"]
+
+    # Switch to p2, then clear manually
+    upd2 = client.patch(f"/api/trips/{tid}", json={"header_photo_id": p2["id"]})
+    assert upd2.status_code == 200
+    assert upd2.json()["header_photo_id"] == p2["id"]
+    assert upd2.json()["header_image_url"] == p2["image_url"]
+
+    # Deleting the chosen header photo clears header_photo_id automatically
+    assert client.delete(f"/api/photos/{p2['id']}").status_code == 204
+    after_del = client.get(f"/api/trips/{tid}").json()
+    assert after_del["header_photo_id"] is None
+    assert after_del["header_image_url"] is None
+
+    # Set p1 again and clear via clear_header_photo
+    client.patch(f"/api/trips/{tid}", json={"header_photo_id": p1["id"]})
+    cleared = client.patch(f"/api/trips/{tid}", json={"clear_header_photo": True})
+    assert cleared.status_code == 200
+    assert cleared.json()["header_photo_id"] is None
+    assert cleared.json()["header_image_url"] is None

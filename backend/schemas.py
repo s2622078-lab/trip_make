@@ -59,8 +59,10 @@ class TripUpdate(BaseModel):
     confirmed_start_date: Optional[dt.date] = None
     budget: Optional[int] = Field(default=None, ge=0)
     status: Optional[TripStatus] = None
+    header_photo_id: Optional[int] = Field(default=None, ge=1)
     clear_must_include_date: bool = False
     clear_confirmed_start_date: bool = False
+    clear_header_photo: bool = False
 
 
 class TripResponse(BaseModel):
@@ -77,6 +79,8 @@ class TripResponse(BaseModel):
     confirmed_start_date: Optional[str]
     budget: int
     status: str = "計画中"
+    header_photo_id: Optional[int] = None
+    header_image_url: Optional[str] = None
     created_at: str
 
     @model_validator(mode="after")

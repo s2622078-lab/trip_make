@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS public.trips (
     confirmed_start_date TEXT,
     budget INTEGER NOT NULL DEFAULT 0 CHECK (budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK (status IN ('計画中', '旅行中', '完了済み')),
+    header_photo_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

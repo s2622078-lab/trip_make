@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -24,7 +25,15 @@ def _normalize_trip_row(row: dict[str, Any]) -> dict[str, Any]:
     code = (d.get("share_code") or d.get("share_id") or "").strip()
     d["share_code"] = code
     d["share_id"] = (d.get("share_id") or code).strip()
+    d.setdefault("header_photo_id", None)
+    d.setdefault("header_image_url", None)
     return d
+
+
+def _header_image_url(trip_id: int, file_path: str | None) -> str | None:
+    if not file_path:
+        return None
+    return f"/api/uploads/{trip_id}/{Path(file_path).name}"
 
 
 def _sort_wish_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -70,6 +79,31 @@ class SqliteRepository:
         init_db()
 
     # --- Trips ---
+    def _attach_headers(self, conn, trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        header_ids = sorted(
+            {int(t["header_photo_id"]) for t in trips if t.get("header_photo_id") is not None}
+        )
+        if not header_ids:
+            return trips
+        placeholders = ",".join("?" for _ in header_ids)
+        photo_rows = conn.execute(
+            f"SELECT id, trip_id, file_path FROM photos WHERE id IN ({placeholders})",
+            tuple(header_ids),
+        ).fetchall()
+        by_pair = {(int(r["id"]), int(r["trip_id"])): r["file_path"] for r in photo_rows}
+        for t in trips:
+            hid = t.get("header_photo_id")
+            if hid is None:
+                t["header_image_url"] = None
+                continue
+            fpath = by_pair.get((int(hid), int(t["id"])))
+            if fpath:
+                t["header_image_url"] = _header_image_url(int(t["id"]), fpath)
+            else:
+                t["header_photo_id"] = None
+                t["header_image_url"] = None
+        return trips
+
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         with db_session() as conn:
             if share_ids is not None:
@@ -90,12 +124,14 @@ class SqliteRepository:
                 rows = conn.execute(
                     "SELECT * FROM trips ORDER BY created_at DESC, id DESC"
                 ).fetchall()
-            return [_normalize_trip_row(dict(r)) for r in rows]
+            return self._attach_headers(conn, [_normalize_trip_row(dict(r)) for r in rows])
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         with db_session() as conn:
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return _normalize_trip_row(dict(row)) if row else None
+            if not row:
+                return None
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
@@ -112,7 +148,9 @@ class SqliteRepository:
                 """,
                 (upper, upper),
             ).fetchone()
-            return _normalize_trip_row(dict(row)) if row else None
+            if not row:
+                return None
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def ensure_share_code(self, trip_id: int) -> str:
         with db_session() as conn:
@@ -185,11 +223,19 @@ class SqliteRepository:
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
         with db_session() as conn:
+            if "header_photo_id" in data:
+                header_photo_id = data["header_photo_id"]
+            else:
+                cur_row = conn.execute(
+                    "SELECT header_photo_id FROM trips WHERE id = ?", (trip_id,)
+                ).fetchone()
+                header_photo_id = cur_row["header_photo_id"] if cur_row else None
             conn.execute(
                 """
                 UPDATE trips
                 SET title = ?, origin = ?, destination = ?, start_window = ?, end_window = ?,
-                    nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?
+                    nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?,
+                    header_photo_id = ?
                 WHERE id = ?
                 """,
                 (
@@ -203,11 +249,12 @@ class SqliteRepository:
                     data.get("confirmed_start_date"),
                     data["budget"],
                     data["status"],
+                    header_photo_id,
                     trip_id,
                 ),
             )
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return _normalize_trip_row(dict(row))
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def delete_trip(self, trip_id: int) -> None:
         with db_session() as conn:
@@ -481,6 +528,10 @@ class SqliteRepository:
             if not row:
                 return
             file_path = get_uploads_dir() / row["file_path"]
+            conn.execute(
+                "UPDATE trips SET header_photo_id = NULL WHERE header_photo_id = ?",
+                (photo_id,),
+            )
             conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
         if file_path.exists() and file_path.is_file():
             file_path.unlink()
@@ -718,6 +769,32 @@ class SupabaseRepository:
         return resp.json()
 
     # --- Trips ---
+    def _attach_headers(self, trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        header_ids = sorted(
+            {int(t["header_photo_id"]) for t in trips if t.get("header_photo_id") is not None}
+        )
+        if not header_ids:
+            return trips
+        joined = ",".join(str(i) for i in header_ids)
+        photo_rows = (
+            self._rest("GET", "photos", params={"id": f"in.({joined})"}) or []
+        )
+        by_pair = {
+            (int(r["id"]), int(r["trip_id"])): r.get("file_path") for r in photo_rows
+        }
+        for t in trips:
+            hid = t.get("header_photo_id")
+            if hid is None:
+                t["header_image_url"] = None
+                continue
+            fpath = by_pair.get((int(hid), int(t["id"])))
+            if fpath:
+                t["header_image_url"] = _header_image_url(int(t["id"]), fpath)
+            else:
+                t["header_photo_id"] = None
+                t["header_image_url"] = None
+        return trips
+
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         params: dict[str, str] = {"order": "created_at.desc,id.desc"}
         if share_ids is not None:
@@ -731,11 +808,13 @@ class SupabaseRepository:
             quoted = ",".join(f'"{s}"' for s in clean)
             params["share_code"] = f"in.({quoted})"
         rows = self._rest("GET", "trips", params=params) or []
-        return [_normalize_trip_row(r) for r in rows]
+        return self._attach_headers([_normalize_trip_row(r) for r in rows])
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         rows = self._rest("GET", "trips", params={"id": f"eq.{trip_id}", "limit": "1"})
-        return _normalize_trip_row(rows[0]) if rows else None
+        if not rows:
+            return None
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
@@ -749,7 +828,9 @@ class SupabaseRepository:
             rows = self._rest(
                 "GET", "trips", params={"share_id": f"eq.{clean}", "limit": "1"}
             )
-        return _normalize_trip_row(rows[0]) if rows else None
+        if not rows:
+            return None
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def ensure_share_code(self, trip_id: int) -> str:
         trip = self.get_trip(trip_id)
@@ -796,7 +877,7 @@ class SupabaseRepository:
         return created
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "title": data["title"],
             "origin": data["origin"],
             "destination": data["destination"],
@@ -808,6 +889,8 @@ class SupabaseRepository:
             "budget": data["budget"],
             "status": data["status"],
         }
+        if "header_photo_id" in data:
+            payload["header_photo_id"] = data["header_photo_id"]
         rows = self._rest(
             "PATCH",
             "trips",
@@ -815,7 +898,7 @@ class SupabaseRepository:
             json_body=payload,
             prefer="return=representation",
         )
-        return _normalize_trip_row(rows[0])
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def delete_trip(self, trip_id: int) -> None:
         photos = self.list_photos(trip_id)
@@ -1056,6 +1139,14 @@ class SupabaseRepository:
         photo = self.get_photo(photo_id)
         if not photo:
             return
+        trip = self.get_trip(int(photo["trip_id"]))
+        if trip and trip.get("header_photo_id") == photo_id:
+            self._rest(
+                "PATCH",
+                "trips",
+                params={"id": f"eq.{trip['id']}"},
+                json_body={"header_photo_id": None},
+            )
         self._rest("DELETE", "photos", params={"id": f"eq.{photo_id}"})
         self._delete_storage_object(photo["file_path"])
 

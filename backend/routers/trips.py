@@ -131,6 +131,18 @@ def update_trip(trip_id: int, payload: TripUpdate):
     else:
         confirmed_start = existing["confirmed_start_date"]
 
+    if payload.clear_header_photo:
+        header_photo_id = None
+    elif payload.header_photo_id is not None:
+        ph = repo.get_photo(payload.header_photo_id)
+        if not ph or int(ph["trip_id"]) != trip_id:
+            raise HTTPException(
+                status_code=404, detail="指定された写真がこの旅行に見つかりません。"
+            )
+        header_photo_id = payload.header_photo_id
+    else:
+        header_photo_id = existing.get("header_photo_id")
+
     return repo.update_trip(
         trip_id,
         {
@@ -152,6 +164,7 @@ def update_trip(trip_id: int, payload: TripUpdate):
                 if payload.status is not None
                 else existing.get("status", "計画中")
             ),
+            "header_photo_id": header_photo_id,
         },
     )
 

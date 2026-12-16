@@ -337,6 +337,19 @@ def test_supabase_repository_crud_and_idempotent_sqlite_sync(
     assert len(remote_photos) == 1
     assert sb_repo.read_photo_bytes(remote_photos[0]["file_path"]) == img_buf.getvalue()
 
+    # Header photo selection and cleanup also work on SupabaseRepository
+    rp_id = remote_photos[0]["id"]
+    with_hdr = sb_repo.update_trip(
+        remote_trip["id"], {**remote_trip, "header_photo_id": rp_id}
+    )
+    assert with_hdr["header_photo_id"] == rp_id
+    assert with_hdr["header_image_url"] is not None
+    sb_repo.delete_photo(rp_id)
+    after_hdr_del = sb_repo.get_trip(remote_trip["id"])
+    assert after_hdr_del is not None
+    assert after_hdr_del["header_photo_id"] is None
+    assert after_hdr_del["header_image_url"] is None
+
 
 def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
