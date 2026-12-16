@@ -21,6 +21,10 @@ MEAL_SLOTS: list[tuple[str, str]] = [
 MEAL_SLOT_NAMES = [s[0] for s in MEAL_SLOTS]
 _MEAL_MEMO_RE = re.compile(r"^\[(?:食事[:：])?(朝|昼|夜|その他)\]\s*(.*)$", re.DOTALL)
 
+SPOT_SLOT_OPTIONS = ["指定なし", "午前", "午後", "夜"]
+_SPOT_SORT_ORDER = {"午前": 0, "午後": 1, "夜": 2, "指定なし": 3}
+_SPOT_MEMO_RE = re.compile(r"^\[(午前|午後|夜)\]\s*(.*)$", re.DOTALL)
+
 
 def parse_meal_slot_memo(raw_memo: str | None) -> tuple[str, str]:
     """Extract ('朝'|'昼'|'夜'|'その他', clean_memo) from a meal's memo string."""
@@ -36,6 +40,23 @@ def format_meal_slot_memo(slot: str, clean_memo: str) -> str:
     valid_slot = slot if slot in MEAL_SLOT_NAMES else "その他"
     body = clean_memo.strip()
     return f"[{valid_slot}] {body}".strip()
+
+
+def parse_spot_slot_memo(raw_memo: str | None) -> tuple[str, str]:
+    """Extract ('指定なし'|'午前'|'午後'|'夜', clean_memo) from a spot's memo string."""
+    text = (raw_memo or "").strip()
+    m = _SPOT_MEMO_RE.match(text)
+    if m:
+        return m.group(1), m.group(2).strip()
+    return "指定なし", text
+
+
+def format_spot_slot_memo(slot: str | None, clean_memo: str) -> str:
+    """Encode optional spot time slot ('午前'|'午後'|'夜') and memo; omit tag when '指定なし'."""
+    body = clean_memo.strip()
+    if slot in ("午前", "午後", "夜"):
+        return f"[{slot}] {body}".strip()
+    return body
 
 
 def _infer_transport_booking_type(title: str) -> str:
@@ -276,17 +297,28 @@ def _render_wish_card_in_day(
     edit_flag_key = f"itinerary_edit_wish_{wid}"
     is_editing = st.session_state.get(edit_flag_key, False)
     is_meal = item.get("category") == "食"
-    meal_slot, display_memo = (
-        parse_meal_slot_memo(item.get("memo"))
-        if is_meal
-        else ("その他", (item.get("memo") or "").strip())
-    )
+    is_spot = item.get("category") in ("場所", "体験")
+    if is_meal:
+        meal_slot, display_memo = parse_meal_slot_memo(item.get("memo"))
+        spot_slot = "指定なし"
+    elif is_spot:
+        spot_slot, display_memo = parse_spot_slot_memo(item.get("memo"))
+        meal_slot = "その他"
+    else:
+        meal_slot = "その他"
+        spot_slot = "指定なし"
+        display_memo = (item.get("memo") or "").strip()
     area_txt = f" | {item['area']}" if item.get("area") else ""
     tier_txt = f" | {item['budget_tier']}" if item.get("budget_tier") else ""
     prefix = "[候補] " if is_lodging else ""
 
     with st.container(border=True):
-        slot_prefix = f"[{meal_slot}] " if is_meal else ""
+        if is_meal:
+            slot_prefix = f"[{meal_slot}] "
+        elif is_spot and spot_slot != "指定なし":
+            slot_prefix = f"[{spot_slot}] "
+        else:
+            slot_prefix = ""
         st.markdown(
             f"**{slot_prefix}{prefix}{item['name']}**（¥{item['estimated_cost']:,}{area_txt}{tier_txt}）"
         )
@@ -320,6 +352,33 @@ def _render_wish_card_in_day(
                 key=inline_w_slot_key,
                 label_visibility="collapsed",
                 on_change=_on_wish_slot_change,
+            )
+        elif is_spot:
+            inline_spot_slot_key = f"spot_slot_sel_wish_{current_day}_{wid}"
+
+            def _on_spot_slot_change(
+                w_id: int = wid,
+                s_key: str = inline_spot_slot_key,
+                ed_key: str = f"ew_spot_slot_{current_day}_{wid}",
+                cur_memo: str = display_memo,
+            ) -> None:
+                chosen = st.session_state[s_key]
+                try:
+                    client.update_wish_item(
+                        w_id, {"memo": format_spot_slot_memo(chosen, cur_memo)}
+                    )
+                    st.session_state[ed_key] = chosen
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+            st.selectbox(
+                "時間帯（任意）",
+                options=SPOT_SLOT_OPTIONS,
+                index=SPOT_SLOT_OPTIONS.index(spot_slot),
+                format_func=lambda s: "時間帯: 指定なし" if s == "指定なし" else f"時間帯: {s}",
+                key=inline_spot_slot_key,
+                label_visibility="collapsed",
+                on_change=_on_spot_slot_change,
             )
 
         act1, act2 = st.columns(2)
@@ -415,8 +474,18 @@ def _render_wish_card_in_day(
                         index=MEAL_SLOT_NAMES.index(meal_slot),
                         key=f"ew_meal_slot_{current_day}_{wid}",
                     )
+                    new_spot_slot = "指定なし"
+                elif is_spot:
+                    new_spot_slot = st.selectbox(
+                        "時間帯（任意）",
+                        options=SPOT_SLOT_OPTIONS,
+                        index=SPOT_SLOT_OPTIONS.index(spot_slot),
+                        key=f"ew_spot_slot_{current_day}_{wid}",
+                    )
+                    new_meal_slot = "その他"
                 else:
                     new_meal_slot = "その他"
+                    new_spot_slot = "指定なし"
                 new_url = st.text_input(
                     "URL",
                     value=item.get("url") or "",
@@ -444,11 +513,12 @@ def _render_wish_card_in_day(
                     if not new_name.strip():
                         st.error("項目名を入力してください。")
                     else:
-                        encoded_memo = (
-                            format_meal_slot_memo(new_meal_slot, new_memo)
-                            if is_meal
-                            else new_memo.strip()
-                        )
+                        if is_meal:
+                            encoded_memo = format_meal_slot_memo(new_meal_slot, new_memo)
+                        elif is_spot:
+                            encoded_memo = format_spot_slot_memo(new_spot_slot, new_memo)
+                        else:
+                            encoded_memo = new_memo.strip()
                         update_payload: dict[str, Any] = {
                             "name": new_name.strip(),
                             "estimated_cost": int(new_cost),
@@ -467,6 +537,9 @@ def _render_wish_card_in_day(
                             st.session_state[edit_flag_key] = False
                             st.session_state.pop(
                                 f"meal_slot_sel_wish_{current_day}_{wid}", None
+                            )
+                            st.session_state.pop(
+                                f"spot_slot_sel_wish_{current_day}_{wid}", None
                             )
                             st.toast("日程項目を更新しました。")
                             st.rerun()
@@ -488,6 +561,7 @@ def _render_section_add_button_and_form(
     booking_type: str,
     allow_booked_toggle: bool = True,
     enable_meal_slot_select: bool = False,
+    enable_spot_slot_select: bool = False,
 ) -> None:
     """Render a dedicated '+ 追加' button and category-free inline form for one section."""
     trip_id = trip["id"]
@@ -520,6 +594,16 @@ def _render_section_add_button_and_form(
                 )
             else:
                 chosen_meal_slot = None
+
+            if enable_spot_slot_select:
+                chosen_spot_slot = st.selectbox(
+                    "時間帯（任意：指定なし・午前・午後・夜）",
+                    options=SPOT_SLOT_OPTIONS,
+                    index=0,
+                    key=f"add_spot_slot_{section_slug}_{trip_id}_{day_num}",
+                )
+            else:
+                chosen_spot_slot = None
             if wish_category is not None:
                 ac1, ac2 = st.columns([1.3, 1])
                 cost_val = ac1.number_input(
@@ -579,11 +663,12 @@ def _render_section_add_button_and_form(
                 if not title_val.strip():
                     st.error(f"{name_label.rstrip('*')}を入力してください。")
                 else:
-                    final_memo = (
-                        format_meal_slot_memo(chosen_meal_slot, memo_val)
-                        if chosen_meal_slot is not None
-                        else memo_val.strip()
-                    )
+                    if chosen_meal_slot is not None:
+                        final_memo = format_meal_slot_memo(chosen_meal_slot, memo_val)
+                    elif chosen_spot_slot is not None:
+                        final_memo = format_spot_slot_memo(chosen_spot_slot, memo_val)
+                    else:
+                        final_memo = memo_val.strip()
                     try:
                         if not is_booked and wish_category is not None:
                             tier = (
@@ -728,8 +813,14 @@ def _render_day_column(
             enable_meal_slot_select=True,
         )
 
-        # 3. Places & Activities
-        spot_items = [w for w in day_wishes if w["category"] in ("場所", "体験")]
+        # 3. Places & Activities (optional 午前 / 午後 / 夜 selection, sorted chronologically)
+        spot_items = sorted(
+            [w for w in day_wishes if w["category"] in ("場所", "体験")],
+            key=lambda w: (
+                _SPOT_SORT_ORDER.get(parse_spot_slot_memo(w.get("memo"))[0], 3),
+                w["id"],
+            ),
+        )
         st.markdown("**行きたい場所・やること**")
         if not spot_items:
             st.caption("まだ入っていません")
@@ -747,6 +838,7 @@ def _render_day_column(
             wish_category="場所",
             booking_type="その他",
             allow_booked_toggle=False,
+            enable_spot_slot_select=True,
         )
 
         # 4. Transport & Other Bookings

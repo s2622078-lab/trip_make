@@ -12,7 +12,12 @@ from streamlit.testing.v1 import AppTest
 from backend.db import init_db
 from backend.main import app
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.itinerary import format_meal_slot_memo, parse_meal_slot_memo
+from frontend.tabs.itinerary import (
+    format_meal_slot_memo,
+    format_spot_slot_memo,
+    parse_meal_slot_memo,
+    parse_spot_slot_memo,
+)
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
 
@@ -49,6 +54,15 @@ def test_meal_slot_memo_helpers() -> None:
     assert parse_meal_slot_memo("[朝] 7時オープン") == ("朝", "7時オープン")
     assert parse_meal_slot_memo("[昼]") == ("昼", "")
     assert parse_meal_slot_memo(format_meal_slot_memo("夜", "要予約")) == ("夜", "要予約")
+
+
+def test_spot_slot_memo_helpers() -> None:
+    assert parse_spot_slot_memo("") == ("指定なし", "")
+    assert parse_spot_slot_memo("チケット事前購入") == ("指定なし", "チケット事前購入")
+    assert format_spot_slot_memo("指定なし", "チケット事前購入") == "チケット事前購入"
+    assert parse_spot_slot_memo(format_spot_slot_memo("午前", "9時開館")) == ("午前", "9時開館")
+    assert parse_spot_slot_memo(format_spot_slot_memo("午後", "")) == ("午後", "")
+    assert parse_spot_slot_memo(format_spot_slot_memo("夜", "ライトアップ")) == ("夜", "ライトアップ")
 
 
 def test_plan_page_meal_pulldown_registration_and_inline_editing(
@@ -177,3 +191,57 @@ def test_plan_page_meal_pulldown_registration_and_inline_editing(
     updated_lodging = isolated_api.get(f"/api/trips/{tid}/bookings").json()[0]
     assert updated_lodging["title"] == "金沢町家ホテル"
     assert updated_lodging["cost"] == 8200
+
+    # 5. Add spots with optional 午前/午後/夜 selection (and default 指定なし)
+    at.button(key=f"open_add_spot_{tid}_1").click().run()
+    assert not at.exception
+    # Default is 指定なし (optional)
+    at.text_input(key=f"add_title_spot_{tid}_1").input("兼六園")
+    at.number_input(key=f"add_cost_spot_{tid}_1").set_value(320)
+    [
+        b
+        for b in at.button
+        if b.label == "追加" and f"add_form_spot_{tid}_1" in b.key
+    ][0].click().run()
+    assert not at.exception
+
+    # Add another spot with "午前" explicitly selected
+    at.button(key=f"open_add_spot_{tid}_1").click().run()
+    at.text_input(key=f"add_title_spot_{tid}_1").input("21世紀美術館")
+    at.selectbox(key=f"add_spot_slot_spot_{tid}_1").select("午前")
+    at.number_input(key=f"add_cost_spot_{tid}_1").set_value(1200)
+    [
+        b
+        for b in at.button
+        if b.label == "追加" and f"add_form_spot_{tid}_1" in b.key
+    ][0].click().run()
+    assert not at.exception
+
+    spots = [
+        w
+        for w in isolated_api.get(f"/api/trips/{tid}/wish-items").json()
+        if w["category"] == "場所"
+    ]
+    spot_map = {w["name"]: w for w in spots}
+    assert spot_map["兼六園"]["memo"] == ""
+    assert parse_spot_slot_memo(spot_map["21世紀美術館"]["memo"]) == ("午前", "")
+
+    # Change 兼六園 from 指定なし -> 夜 via inline card pulldown, then back to 指定なし
+    kenroku_id = spot_map["兼六園"]["id"]
+    at.selectbox(key=f"spot_slot_sel_wish_1_{kenroku_id}").select("夜").run()
+    assert not at.exception
+    after_spot_slot = next(
+        w
+        for w in isolated_api.get(f"/api/trips/{tid}/wish-items").json()
+        if w["id"] == kenroku_id
+    )
+    assert parse_spot_slot_memo(after_spot_slot["memo"]) == ("夜", "")
+
+    at.selectbox(key=f"spot_slot_sel_wish_1_{kenroku_id}").select("指定なし").run()
+    assert not at.exception
+    cleared_spot_slot = next(
+        w
+        for w in isolated_api.get(f"/api/trips/{tid}/wish-items").json()
+        if w["id"] == kenroku_id
+    )
+    assert cleared_spot_slot["memo"] == ""
