@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from backend.db import get_uploads_dir, init_db
-from backend.routers import bookings, photos, regions, trips, wish_items
+from backend.routers import bookings, collaboration, photos, regions, trips, wish_items
 
 
 @asynccontextmanager
@@ -53,6 +53,7 @@ def serve_upload(trip_id: int, filename: str):
 
 
 app.include_router(trips.router)
+app.include_router(collaboration.router)
 app.include_router(wish_items.router)
 app.include_router(bookings.router)
 app.include_router(photos.router)

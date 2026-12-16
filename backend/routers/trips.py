@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, HTTPException, status
 
-from backend.db import db_session
+from backend.db import db_session, generate_share_code
 from backend.schemas import (
     BudgetSummaryResponse,
     DateCandidateResponse,
@@ -25,7 +25,10 @@ router = APIRouter(prefix="/api/trips", tags=["trips"])
 
 
 def _row_to_trip(row) -> dict:
-    return dict(row)
+    d = dict(row)
+    if d.get("share_code") is None:
+        d["share_code"] = ""
+    return d
 
 
 def _get_trip_or_404(conn, trip_id: int) -> dict:
@@ -45,13 +48,20 @@ def list_trips():
 @router.post("", response_model=TripResponse, status_code=status.HTTP_201_CREATED)
 def create_trip(payload: TripCreate):
     with db_session() as conn:
+        while True:
+            share_code = generate_share_code()
+            if not conn.execute(
+                "SELECT 1 FROM trips WHERE share_code = ?", (share_code,)
+            ).fetchone():
+                break
+
         cur = conn.execute(
             """
             INSERT INTO trips (
                 title, origin, destination, start_window, end_window,
-                nights, must_include_date, confirmed_start_date, budget, status
+                nights, must_include_date, confirmed_start_date, budget, status, share_code
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.title.strip(),
@@ -64,9 +74,15 @@ def create_trip(payload: TripCreate):
                 payload.confirmed_start_date.isoformat() if payload.confirmed_start_date else None,
                 payload.budget,
                 payload.status,
+                share_code,
             ),
         )
-        row = conn.execute("SELECT * FROM trips WHERE id = ?", (cur.lastrowid,)).fetchone()
+        trip_id = cur.lastrowid
+        conn.execute(
+            "INSERT OR IGNORE INTO trip_members (trip_id, name, role) VALUES (?, '自分', '幹事')",
+            (trip_id,),
+        )
+        row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
         return _row_to_trip(row)
 
 

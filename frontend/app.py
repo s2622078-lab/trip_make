@@ -208,6 +208,10 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
 
         use_must = st.checkbox("絶対にいたい日を指定する（ライブやイベント日など）", value=False)
         must_date = st.date_input("絶対にいたい日", value=today + timedelta(days=18))
+        members_raw = st.text_input(
+            "一緒に参加するメンバー（カンマ区切り・任意）",
+            placeholder="例: たろう, はなこ",
+        )
 
         submitted = st.form_submit_button("この条件で旅行を作成する", type="primary", use_container_width=True)
         if submitted:
@@ -233,6 +237,25 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
                         "budget": int(budget),
                     }
                 )
+                member_names = list(
+                    dict.fromkeys(
+                        part.strip()
+                        for part in members_raw.replace("、", ",").replace("，", ",").split(",")
+                        if part.strip()
+                    )
+                )
+                for m_name in member_names:
+                    if m_name == "自分":
+                        continue
+                    try:
+                        client.add_member(
+                            created["id"],
+                            m_name,
+                            role="メンバー",
+                        )
+                    except ApiClientError:
+                        pass
+                st.session_state.setdefault("current_member_name", "自分")
                 st.session_state["selected_trip_id"] = created["id"]
                 _sync_query_params()
                 st.success("旅行を作成しました！")
@@ -241,7 +264,14 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
                 st.error(str(exc))
 
 
-def _render_trip_hero(trip: dict[str, Any]) -> None:
+def _get_trip_members_safe(client: ApiClient, trip_id: int) -> list[dict[str, Any]]:
+    try:
+        return client.list_members(trip_id)
+    except ApiClientError:
+        return []
+
+
+def _render_trip_hero(trip: dict[str, Any], members: list[dict[str, Any]] | None = None) -> None:
     route_txt = f"{trip['origin'] or '出発地未定'} → {trip['destination'] or '目的地未定'}"
     if trip["confirmed_start_date"]:
         c_start = date.fromisoformat(trip["confirmed_start_date"])
@@ -262,13 +292,19 @@ def _render_trip_hero(trip: dict[str, Any]) -> None:
         f"border-radius:999px;font-size:13px;font-weight:600;margin-left:10px;"
         f"vertical-align:middle;'>{html.escape(status)}</span>"
     )
+    members_txt = ""
+    if members:
+        names = "・".join(m["name"] for m in members)
+        members_txt = f" | メンバー: {html.escape(names)}（{len(members)}名）"
+    share_code = (trip.get("share_code") or "").strip()
+    share_txt = f" | 参加コード: {html.escape(share_code)}" if share_code else ""
 
     st.markdown(
         f"""
         <div class="trip-hero">
           <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
-            {html.escape(route_txt)} | {html.escape(date_txt)} | 総予算: ¥{trip['budget']:,}
+            {html.escape(route_txt)} | {html.escape(date_txt)} | 総予算: ¥{trip['budget']:,}{members_txt}{share_txt}
           </div>
         </div>
         """,
@@ -282,6 +318,7 @@ def main() -> None:
 
     st.session_state.setdefault("plan_section", "bookings")
     st.session_state.setdefault("booking_category", "transport")
+    st.session_state.setdefault("current_member_name", "自分")
     if st.session_state["current_page"] not in VALID_PAGES:
         st.session_state["current_page"] = PAGE_HOME
 
@@ -316,6 +353,32 @@ def main() -> None:
         _render_sidebar_home_button()
         with st.expander("新しい旅行を設定", expanded=False):
             _render_create_trip_form(client, "sidebar")
+
+        with st.expander("参加コードで参加", expanded=False):
+            with st.form("sidebar_join_trip_form", clear_on_submit=True):
+                j_code = st.text_input(
+                    "参加コード",
+                    placeholder="例: A7K9M2X4",
+                    key="sidebar_join_code",
+                )
+                j_name = st.text_input(
+                    "あなたの名前",
+                    placeholder="例: はなこ",
+                    key="sidebar_join_name",
+                )
+                if st.form_submit_button("計画に参加する", type="primary", use_container_width=True):
+                    if not j_code.strip() or not j_name.strip():
+                        st.error("参加コードと名前を入力してください。")
+                    else:
+                        try:
+                            joined = client.join_trip(j_code.strip(), j_name.strip())
+                            st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state["selected_trip_id"] = joined["trip"]["id"]
+                            st.query_params.pop("invite", None)
+                            st.toast(f"「{joined['trip']['title']}」に参加しました。")
+                            _navigate_to(PAGE_PLAN)
+                        except ApiClientError as exc:
+                            st.error(str(exc))
 
         st.divider()
         st.markdown("#### これまでの旅行の記録")
@@ -402,6 +465,39 @@ def main() -> None:
                         if len(t_photos) > 3:
                             st.caption(f"ほか {len(t_photos) - 3} 枚")
 
+    invite_code = (st.query_params.get("invite") or "").strip()
+    if invite_code:
+        with st.container(border=True):
+            st.markdown(f"**招待コード `{invite_code}` の旅行に参加しますか？**")
+            with st.form("url_invite_join_form"):
+                ic1, ic2, ic3 = st.columns([2.2, 1.2, 0.8])
+                inv_name = ic1.text_input(
+                    "あなたの名前",
+                    value=st.session_state.get("current_member_name", ""),
+                    placeholder="例: はなこ",
+                    key="url_invite_name",
+                )
+                join_clicked = ic2.form_submit_button(
+                    "この旅行に参加する", type="primary", use_container_width=True
+                )
+                dismiss_clicked = ic3.form_submit_button("閉じる", use_container_width=True)
+                if dismiss_clicked:
+                    st.query_params.pop("invite", None)
+                    st.rerun()
+                if join_clicked:
+                    if not inv_name.strip():
+                        st.error("名前を入力してください。")
+                    else:
+                        try:
+                            joined = client.join_trip(invite_code, inv_name.strip())
+                            st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state["selected_trip_id"] = joined["trip"]["id"]
+                            st.query_params.pop("invite", None)
+                            st.toast(f"「{joined['trip']['title']}」に参加しました。")
+                            _navigate_to(PAGE_PLAN)
+                        except ApiClientError as exc:
+                            st.error(str(exc))
+
     trip = trip_map[selected_id] if selected_id is not None else None
     current_page = st.session_state["current_page"]
 
@@ -409,21 +505,21 @@ def main() -> None:
         editing_id = st.session_state.get("summary_editing_trip_id")
         editing_trip = trip_map.get(editing_id) if editing_id is not None else None
         if editing_trip is not None:
-            _render_trip_hero(editing_trip)
+            _render_trip_hero(editing_trip, _get_trip_members_safe(client, editing_trip["id"]))
         render_summary_page(client, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_HOME:
         if trip is not None:
-            _render_trip_hero(trip)
+            _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_home_page(client, trip, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_PLAN:
         if trip is None:
             trip = _ensure_default_trip(client)
-        _render_trip_hero(trip)
+        _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
             trip = _ensure_default_trip(client)
-        _render_trip_hero(trip)
+        _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         _render_back_home_bar("Wish", key_suffix="wishlist")
         render_wishlist_tab(client, trip, on_navigate=_navigate_to)
 

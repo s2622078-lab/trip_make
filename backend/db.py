@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+
+SHARE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def generate_share_code(length: int = 8) -> str:
+    """Generate an uppercase alphanumeric invite code without ambiguous characters."""
+    return "".join(secrets.choice(SHARE_CODE_ALPHABET) for _ in range(length))
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -66,6 +74,7 @@ CREATE TABLE IF NOT EXISTS trips (
     confirmed_start_date TEXT,
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
+    share_code TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -130,6 +139,23 @@ CREATE TABLE IF NOT EXISTS visited_regions (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(user_id, region_code, trip_id)
 );
+
+CREATE TABLE IF NOT EXISTS trip_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'メンバー' CHECK(role IN ('幹事', 'メンバー')),
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(trip_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS trip_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -144,3 +170,34 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
             )
+        if "share_code" not in cols:
+            conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_code "
+            "ON trips(share_code) WHERE share_code IS NOT NULL"
+        )
+        missing_rows = conn.execute(
+            "SELECT id FROM trips WHERE share_code IS NULL OR share_code = ''"
+        ).fetchall()
+        for row in missing_rows:
+            while True:
+                code = generate_share_code()
+                exists = conn.execute(
+                    "SELECT 1 FROM trips WHERE share_code = ?", (code,)
+                ).fetchone()
+                if not exists:
+                    conn.execute(
+                        "UPDATE trips SET share_code = ? WHERE id = ?",
+                        (code, row["id"]),
+                    )
+                    break
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO trip_members (trip_id, name, role)
+            SELECT t.id, '自分', '幹事'
+            FROM trips t
+            WHERE NOT EXISTS (
+                SELECT 1 FROM trip_members m WHERE m.trip_id = t.id
+            )
+            """
+        )
