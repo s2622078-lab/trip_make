@@ -10,21 +10,17 @@ import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
 
-WISH_CATEGORIES = ["宿", "食", "場所", "体験"]
 BUDGET_TIERS = ["無料", "安い", "高め"]
-BOOKING_TYPES = ["宿", "食事", "飛行機", "新幹線", "その他"]
 
-ADD_ITEM_KINDS: list[tuple[str, str, str]] = [
-    ("宿（予定・候補）", "wish", "宿"),
-    ("食事（予定・候補）", "wish", "食"),
-    ("行きたい場所（予定・候補）", "wish", "場所"),
-    ("体験・やること（予定・候補）", "wish", "体験"),
-    ("宿（予約済み）", "booking", "宿"),
-    ("食事（予約済み）", "booking", "食事"),
-    ("飛行機（予約済み）", "booking", "飛行機"),
-    ("新幹線（予約済み）", "booking", "新幹線"),
-    ("その他（予約済み）", "booking", "その他"),
-]
+
+def _infer_transport_booking_type(title: str) -> str:
+    """Infer transport booking type from title keywords without requiring a category dropdown."""
+    t = title.lower()
+    if any(k in t for k in ("新幹線", "のぞみ", "ひかり", "こだま", "はやぶさ", "かがやき", "みずほ", "さくら")):
+        return "新幹線"
+    if any(k in t for k in ("飛行機", "フライト", "空港", "便", "ana", "jal", "peach", "jetstar", "skymark")):
+        return "飛行機"
+    return "その他"
 
 
 def _build_day_route_url(trip: dict[str, Any], day_wishes: list[dict[str, Any]]) -> str | None:
@@ -95,11 +91,6 @@ def _render_booking_card_in_day(
             day_options: list[int | None] = [None] + list(range(1, total_days + 1))
             cur_day = booking.get("day_number")
             day_idx = day_options.index(cur_day) if cur_day in day_options else 0
-            type_idx = (
-                BOOKING_TYPES.index(booking["type"])
-                if booking["type"] in BOOKING_TYPES
-                else len(BOOKING_TYPES) - 1
-            )
             default_d = (
                 date.fromisoformat(booking["date"])
                 if booking.get("date")
@@ -117,33 +108,27 @@ def _render_booking_card_in_day(
                     key=f"eb_title_{scope_key}_{bid}",
                 )
                 fc1, fc2 = st.columns(2)
-                new_type = fc1.selectbox(
-                    "種別",
-                    options=BOOKING_TYPES,
-                    index=type_idx,
-                    key=f"eb_type_{scope_key}_{bid}",
-                )
-                new_cost = fc2.number_input(
+                new_cost = fc1.number_input(
                     "金額 (円)",
                     min_value=0,
                     step=100,
                     value=int(booking["cost"]),
                     key=f"eb_cost_{scope_key}_{bid}",
                 )
-                fd1, fd2 = st.columns(2)
-                new_day = fd1.selectbox(
+                new_day = fc2.selectbox(
                     "配置日",
                     options=day_options,
                     index=day_idx,
                     format_func=lambda d: "指定なし" if d is None else f"{d}日目",
                     key=f"eb_day_{scope_key}_{bid}",
                 )
-                use_date = fd2.checkbox(
+                fd1, fd2 = st.columns([1, 1.4])
+                use_date = fd1.checkbox(
                     "利用日を指定",
                     value=bool(booking.get("date")),
                     key=f"eb_use_date_{scope_key}_{bid}",
                 )
-                new_date = st.date_input(
+                new_date = fd2.date_input(
                     "利用日",
                     value=default_d,
                     key=f"eb_date_{scope_key}_{bid}",
@@ -176,7 +161,6 @@ def _render_booking_card_in_day(
                         st.error("タイトルを入力してください。")
                     else:
                         payload: dict[str, Any] = {
-                            "type": new_type,
                             "title": new_title.strip(),
                             "cost": int(new_cost),
                             "booking_url": new_url.strip(),
@@ -268,11 +252,6 @@ def _render_wish_card_in_day(
                 st.error(str(exc))
 
         if is_editing:
-            cat_idx = (
-                WISH_CATEGORIES.index(item["category"])
-                if item["category"] in WISH_CATEGORIES
-                else 2
-            )
             tier_idx = (
                 BUDGET_TIERS.index(item["budget_tier"])
                 if item.get("budget_tier") in BUDGET_TIERS
@@ -291,34 +270,28 @@ def _render_wish_card_in_day(
                     key=f"ew_name_{current_day}_{wid}",
                 )
                 ec1, ec2 = st.columns(2)
-                new_cat = ec1.selectbox(
-                    "カテゴリ",
-                    options=WISH_CATEGORIES,
-                    index=cat_idx,
-                    key=f"ew_cat_{current_day}_{wid}",
-                )
-                new_cost = ec2.number_input(
+                new_cost = ec1.number_input(
                     "概算費用 (円)",
                     min_value=0,
                     step=100,
                     value=int(item["estimated_cost"]),
                     key=f"ew_cost_{current_day}_{wid}",
                 )
-                ec3, ec4 = st.columns(2)
-                new_tier = ec3.selectbox(
+                new_tier = ec2.selectbox(
                     "予算感",
                     options=BUDGET_TIERS,
                     index=tier_idx,
                     key=f"ew_tier_{current_day}_{wid}",
                 )
-                new_day = ec4.selectbox(
+                ec3, ec4 = st.columns(2)
+                new_day = ec3.selectbox(
                     "配置日",
                     options=day_options,
                     index=day_idx,
                     format_func=lambda d: "未定" if d is None else f"{d}日目",
                     key=f"ew_day_{current_day}_{wid}",
                 )
-                new_area = st.text_input(
+                new_area = ec4.text_input(
                     "エリア",
                     value=item.get("area") or "",
                     key=f"ew_area_{current_day}_{wid}",
@@ -352,7 +325,6 @@ def _render_wish_card_in_day(
                     else:
                         update_payload: dict[str, Any] = {
                             "name": new_name.strip(),
-                            "category": new_cat,
                             "estimated_cost": int(new_cost),
                             "budget_tier": new_tier,
                             "area": new_area.strip(),
@@ -373,73 +345,114 @@ def _render_wish_card_in_day(
                             st.error(str(exc))
 
 
-def _render_add_day_item_expander(
+def _render_section_add_button_and_form(
     client: ApiClient,
     trip: dict[str, Any],
     day_num: int,
     day_date: str | None,
+    *,
+    section_slug: str,
+    button_label: str,
+    name_label: str,
+    placeholder: str,
+    wish_category: str | None,
+    booking_type: str,
+    allow_booked_toggle: bool = True,
 ) -> None:
-    """Allow adding a new lodging, meal, spot, or booking directly into a specific day."""
+    """Render a dedicated '+ 追加' button and category-free inline form for one section."""
     trip_id = trip["id"]
-    kind_labels = [k[0] for k in ADD_ITEM_KINDS]
-    kind_lookup = {k[0]: (k[1], k[2]) for k in ADD_ITEM_KINDS}
+    open_key = f"show_add_{section_slug}_{trip_id}_{day_num}"
+    is_open = st.session_state.get(open_key, False)
 
-    with st.expander("この日に項目を追加（宿・食事・場所・予約）", expanded=False):
-        with st.form(f"add_day_item_form_{trip_id}_{day_num}"):
-            selected_label = st.selectbox(
-                "追加する種類",
-                options=kind_labels,
-                index=1,
-                key=f"add_kind_{trip_id}_{day_num}",
-            )
+    if not is_open:
+        if st.button(
+            button_label,
+            key=f"open_add_{section_slug}_{trip_id}_{day_num}",
+            use_container_width=True,
+        ):
+            st.session_state[open_key] = True
+            st.rerun()
+        return
+
+    with st.container(border=True):
+        with st.form(f"add_form_{section_slug}_{trip_id}_{day_num}"):
             title_val = st.text_input(
-                "項目名 / タイトル*",
-                placeholder="例: ホテル〇〇 / 〇〇食堂 / 〇〇美術館",
-                key=f"add_title_{trip_id}_{day_num}",
+                name_label,
+                placeholder=placeholder,
+                key=f"add_title_{section_slug}_{trip_id}_{day_num}",
             )
-            ac1, ac2 = st.columns(2)
-            cost_val = ac1.number_input(
-                "金額・概算費用 (円)",
-                min_value=0,
-                step=100,
-                value=0,
-                key=f"add_cost_{trip_id}_{day_num}",
-            )
-            tier_val = ac2.selectbox(
-                "予算感（予定項目用）",
-                options=BUDGET_TIERS,
-                index=1,
-                key=f"add_tier_{trip_id}_{day_num}",
-            )
-            area_val = st.text_input(
-                "エリア（任意・予定項目用）",
-                placeholder="例: 祇園 / 博多 / 那覇",
-                key=f"add_area_{trip_id}_{day_num}",
-            )
+            if wish_category is not None:
+                ac1, ac2 = st.columns([1.3, 1])
+                cost_val = ac1.number_input(
+                    "金額・概算費用 (円)",
+                    min_value=0,
+                    step=100,
+                    value=0,
+                    key=f"add_cost_{section_slug}_{trip_id}_{day_num}",
+                )
+                is_booked = (
+                    ac2.checkbox(
+                        "予約済み",
+                        value=False,
+                        key=f"add_booked_{section_slug}_{trip_id}_{day_num}",
+                    )
+                    if allow_booked_toggle
+                    else False
+                )
+                area_val = st.text_input(
+                    "エリア（任意）",
+                    placeholder="例: 祇園 / 博多 / 那覇",
+                    key=f"add_area_{section_slug}_{trip_id}_{day_num}",
+                )
+            else:
+                cost_val = st.number_input(
+                    "金額 (円)",
+                    min_value=0,
+                    step=100,
+                    value=0,
+                    key=f"add_cost_{section_slug}_{trip_id}_{day_num}",
+                )
+                is_booked = True
+                area_val = ""
+
             url_val = st.text_input(
                 "URL（任意）",
-                key=f"add_url_{trip_id}_{day_num}",
+                key=f"add_url_{section_slug}_{trip_id}_{day_num}",
             )
             memo_val = st.text_input(
                 "メモ（任意）",
-                key=f"add_memo_{trip_id}_{day_num}",
+                key=f"add_memo_{section_slug}_{trip_id}_{day_num}",
             )
 
-            if st.form_submit_button(
-                "この日に追加する", type="primary", use_container_width=True
-            ):
+            bc1, bc2 = st.columns(2)
+            submitted = bc1.form_submit_button(
+                "追加", type="primary", use_container_width=True
+            )
+            cancelled = bc2.form_submit_button(
+                "キャンセル", use_container_width=True
+            )
+
+            if cancelled:
+                st.session_state[open_key] = False
+                st.rerun()
+
+            if submitted:
                 if not title_val.strip():
-                    st.error("項目名を入力してください。")
+                    st.error(f"{name_label.rstrip('*')}を入力してください。")
                 else:
-                    target_entity, subtype = kind_lookup[selected_label]
                     try:
-                        if target_entity == "wish":
+                        if not is_booked and wish_category is not None:
+                            tier = (
+                                "無料"
+                                if int(cost_val) == 0
+                                else ("高め" if int(cost_val) >= 5000 else "安い")
+                            )
                             client.create_wish_item(
                                 trip_id,
                                 {
                                     "name": title_val.strip(),
-                                    "category": subtype,
-                                    "budget_tier": tier_val,
+                                    "category": wish_category,
+                                    "budget_tier": tier,
                                     "area": area_val.strip(),
                                     "estimated_cost": int(cost_val),
                                     "url": url_val.strip(),
@@ -448,10 +461,15 @@ def _render_add_day_item_expander(
                                 },
                             )
                         else:
+                            resolved_type = (
+                                _infer_transport_booking_type(title_val.strip())
+                                if section_slug == "transport"
+                                else booking_type
+                            )
                             client.create_booking(
                                 trip_id,
                                 {
-                                    "type": subtype,
+                                    "type": resolved_type,
                                     "title": title_val.strip(),
                                     "cost": int(cost_val),
                                     "booking_url": url_val.strip(),
@@ -460,6 +478,7 @@ def _render_add_day_item_expander(
                                     "day_number": day_num,
                                 },
                             )
+                        st.session_state[open_key] = False
                         st.toast(f"{day_num}日目に「{title_val.strip()}」を追加しました。")
                         st.rerun()
                     except ApiClientError as exc:
@@ -478,7 +497,8 @@ def _render_day_column(
     total_days: int,
 ) -> None:
     trip_id = trip["id"]
-    date_label = f" ({day_summary['date']})" if day_summary.get("date") else ""
+    day_date = day_summary.get("date")
+    date_label = f" ({day_date})" if day_date else ""
 
     with st.container(border=True):
         st.markdown(f"### {day_num}日目{date_label}")
@@ -497,13 +517,13 @@ def _render_day_column(
         if route_url:
             st.link_button("Googleマップで動線を見る", route_url, use_container_width=True)
 
-        # Fixed slot: Today's Lodging
+        # 1. Fixed slot: Today's Lodging
         st.markdown("**今日の宿（固定枠）**")
         lodging_bookings = [b for b in day_bookings if b["type"] == "宿"]
         lodging_wishes = [w for w in day_wishes if w["category"] == "宿"]
 
         if not lodging_bookings and not lodging_wishes:
-            st.caption("未設定（下の「この日に項目を追加」またはWishリストから宿を追加できます）")
+            st.caption("未設定")
         for lb in lodging_bookings:
             _render_booking_card_in_day(
                 client, lb, trip, scope_key=f"day{day_num}", total_days=total_days
@@ -512,34 +532,88 @@ def _render_day_column(
             _render_wish_card_in_day(
                 client, lw, day_num, total_days, is_lodging=True
             )
+        _render_section_add_button_and_form(
+            client,
+            trip,
+            day_num,
+            day_date,
+            section_slug="lodging",
+            button_label="＋ 宿を追加",
+            name_label="宿名*",
+            placeholder="例: ホテル〇〇 / ゲストハウス△△",
+            wish_category="宿",
+            booking_type="宿",
+        )
 
-        # Free slots: Bookings, Meals, and Places/Experiences
+        # 2. Meals (both booked meals and planned wish meals)
+        food_bookings = [b for b in day_bookings if b["type"] == "食事"]
         food_items = [w for w in day_wishes if w["category"] == "食"]
-        spot_items = [w for w in day_wishes if w["category"] in ("場所", "体験")]
-        other_bookings = [b for b in day_bookings if b["type"] != "宿"]
-
-        if other_bookings:
-            st.markdown("**この日の予約（交通・食事など）**")
-            for ob in other_bookings:
-                _render_booking_card_in_day(
-                    client, ob, trip, scope_key=f"day{day_num}", total_days=total_days
-                )
 
         st.markdown("**食事**")
-        if not food_items:
+        if not food_bookings and not food_items:
             st.caption("まだ入っていません")
+        for fb in food_bookings:
+            _render_booking_card_in_day(
+                client, fb, trip, scope_key=f"day{day_num}", total_days=total_days
+            )
         for fw in food_items:
             _render_wish_card_in_day(client, fw, day_num, total_days)
+        _render_section_add_button_and_form(
+            client,
+            trip,
+            day_num,
+            day_date,
+            section_slug="meal",
+            button_label="＋ 食事を追加",
+            name_label="店名・食事名*",
+            placeholder="例: 〇〇食堂 / 海鮮丼ランチ",
+            wish_category="食",
+            booking_type="食事",
+        )
 
+        # 3. Places & Activities
+        spot_items = [w for w in day_wishes if w["category"] in ("場所", "体験")]
         st.markdown("**行きたい場所・やること**")
         if not spot_items:
             st.caption("まだ入っていません")
         for sw in spot_items:
             _render_wish_card_in_day(client, sw, day_num, total_days)
+        _render_section_add_button_and_form(
+            client,
+            trip,
+            day_num,
+            day_date,
+            section_slug="spot",
+            button_label="＋ 場所・やることを追加",
+            name_label="スポット・やること*",
+            placeholder="例: 〇〇美術館 / 食べ歩き",
+            wish_category="場所",
+            booking_type="その他",
+            allow_booked_toggle=False,
+        )
 
-        # Direct inline creation on this day
-        _render_add_day_item_expander(
-            client, trip, day_num, day_summary.get("date")
+        # 4. Transport & Other Bookings
+        transport_bookings = [
+            b for b in day_bookings if b["type"] not in ("宿", "食事")
+        ]
+        st.markdown("**移動・交通**")
+        if not transport_bookings:
+            st.caption("まだ入っていません")
+        for tb in transport_bookings:
+            _render_booking_card_in_day(
+                client, tb, trip, scope_key=f"day{day_num}", total_days=total_days
+            )
+        _render_section_add_button_and_form(
+            client,
+            trip,
+            day_num,
+            day_date,
+            section_slug="transport",
+            button_label="＋ 移動・交通を追加",
+            name_label="移動手段・便名*",
+            placeholder="例: のぞみ15号 / 羽田→那覇 Peach / レンタカー",
+            wish_category=None,
+            booking_type="その他",
         )
 
         # Quick add from unassigned wishlist
