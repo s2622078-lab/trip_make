@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, status
 
-from backend.db import db_session
+from backend.repository import get_repository
 from backend.schemas import (
     WishItemCreate,
     WishItemResponse,
@@ -24,19 +24,10 @@ def parse_wish_url(payload: WishUrlParseRequest):
 
 @router.get("/api/trips/{trip_id}/wish-items", response_model=list[WishItemResponse])
 def list_wish_items(trip_id: int):
-    with db_session() as conn:
-        trip = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
-        rows = conn.execute(
-            """
-            SELECT * FROM wish_items
-            WHERE trip_id = ?
-            ORDER BY COALESCE(assigned_day, 9999) ASC, area ASC, id DESC
-            """,
-            (trip_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+    repo = get_repository()
+    if not repo.get_trip(trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return repo.list_wish_items(trip_id)
 
 
 @router.post(
@@ -45,77 +36,72 @@ def list_wish_items(trip_id: int):
     status_code=status.HTTP_201_CREATED,
 )
 def create_wish_item(trip_id: int, payload: WishItemCreate):
-    with db_session() as conn:
-        trip = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
-
-        cur = conn.execute(
-            """
-            INSERT INTO wish_items (
-                trip_id, category, name, area, budget_tier, url,
-                estimated_cost, assigned_day, memo
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                trip_id,
-                payload.category,
-                payload.name.strip(),
-                payload.area.strip(),
-                payload.budget_tier,
-                payload.url.strip(),
-                payload.estimated_cost,
-                payload.assigned_day,
-                payload.memo.strip(),
-            ),
-        )
-        row = conn.execute("SELECT * FROM wish_items WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return dict(row)
+    repo = get_repository()
+    if not repo.get_trip(trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return repo.create_wish_item(
+        trip_id,
+        {
+            "category": payload.category,
+            "name": payload.name.strip(),
+            "area": payload.area.strip(),
+            "budget_tier": payload.budget_tier,
+            "url": payload.url.strip(),
+            "estimated_cost": payload.estimated_cost,
+            "assigned_day": payload.assigned_day,
+            "memo": payload.memo.strip(),
+        },
+    )
 
 
 @router.patch("/api/wish-items/{item_id}", response_model=WishItemResponse)
 def update_wish_item(item_id: int, payload: WishItemUpdate):
-    with db_session() as conn:
-        row = conn.execute("SELECT * FROM wish_items WHERE id = ?", (item_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Wish item not found")
-        existing = dict(row)
+    repo = get_repository()
+    existing = repo.get_wish_item(item_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Wish item not found")
 
-        if payload.clear_assigned_day:
-            assigned_day = None
-        elif payload.assigned_day is not None:
-            assigned_day = payload.assigned_day
-        else:
-            assigned_day = existing["assigned_day"]
+    if payload.clear_assigned_day:
+        assigned_day = None
+    elif payload.assigned_day is not None:
+        assigned_day = payload.assigned_day
+    else:
+        assigned_day = existing["assigned_day"]
 
-        conn.execute(
-            """
-            UPDATE wish_items
-            SET category = ?, name = ?, area = ?, budget_tier = ?, url = ?,
-                estimated_cost = ?, assigned_day = ?, memo = ?
-            WHERE id = ?
-            """,
-            (
-                payload.category if payload.category is not None else existing["category"],
-                payload.name.strip() if payload.name is not None else existing["name"],
-                payload.area.strip() if payload.area is not None else existing["area"],
-                payload.budget_tier if payload.budget_tier is not None else existing["budget_tier"],
-                payload.url.strip() if payload.url is not None else existing["url"],
-                payload.estimated_cost if payload.estimated_cost is not None else existing["estimated_cost"],
-                assigned_day,
-                payload.memo.strip() if payload.memo is not None else existing["memo"],
-                item_id,
+    return repo.update_wish_item(
+        item_id,
+        {
+            "category": (
+                payload.category if payload.category is not None else existing["category"]
             ),
-        )
-        updated = conn.execute("SELECT * FROM wish_items WHERE id = ?", (item_id,)).fetchone()
-        return dict(updated)
+            "name": (
+                payload.name.strip() if payload.name is not None else existing["name"]
+            ),
+            "area": (
+                payload.area.strip() if payload.area is not None else existing["area"]
+            ),
+            "budget_tier": (
+                payload.budget_tier
+                if payload.budget_tier is not None
+                else existing["budget_tier"]
+            ),
+            "url": payload.url.strip() if payload.url is not None else existing["url"],
+            "estimated_cost": (
+                payload.estimated_cost
+                if payload.estimated_cost is not None
+                else existing["estimated_cost"]
+            ),
+            "assigned_day": assigned_day,
+            "memo": (
+                payload.memo.strip() if payload.memo is not None else existing["memo"]
+            ),
+        },
+    )
 
 
 @router.delete("/api/wish-items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_wish_item(item_id: int):
-    with db_session() as conn:
-        row = conn.execute("SELECT id FROM wish_items WHERE id = ?", (item_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Wish item not found")
-        conn.execute("DELETE FROM wish_items WHERE id = ?", (item_id,))
+    repo = get_repository()
+    if not repo.get_wish_item(item_id):
+        raise HTTPException(status_code=404, detail="Wish item not found")
+    repo.delete_wish_item(item_id)

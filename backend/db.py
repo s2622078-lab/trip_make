@@ -1,20 +1,14 @@
-"""SQLite database configuration and connection helpers."""
+"""SQLite database configuration, connection helpers, and schema migrations."""
 
 from __future__ import annotations
 
 import os
-import secrets
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SHARE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-
-def generate_share_code(length: int = 8) -> str:
-    """Generate an uppercase alphanumeric invite code without ambiguous characters."""
-    return "".join(secrets.choice(SHARE_CODE_ALPHABET) for _ in range(length))
+from backend.config import SHARE_CODE_ALPHABET, generate_share_code
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -64,6 +58,8 @@ def db_session() -> Iterator[sqlite3.Connection]:
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS trips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    share_id TEXT UNIQUE,
+    share_code TEXT UNIQUE,
     title TEXT NOT NULL,
     origin TEXT NOT NULL DEFAULT '',
     destination TEXT NOT NULL DEFAULT '',
@@ -74,7 +70,7 @@ CREATE TABLE IF NOT EXISTS trips (
     confirmed_start_date TEXT,
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
-    share_code TEXT,
+    header_photo_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -159,45 +155,75 @@ CREATE TABLE IF NOT EXISTS trip_comments (
 """
 
 
+def _migrate_trips_and_members(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+    if not cols:
+        return
+    if "status" not in cols:
+        conn.execute(
+            "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
+        )
+    if "share_id" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN share_id TEXT")
+    if "share_code" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
+    if "header_photo_id" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN header_photo_id INTEGER")
+
+    rows = conn.execute(
+        "SELECT id, share_id, share_code FROM trips"
+    ).fetchall()
+    for row in rows:
+        sid = (row["share_id"] or "").strip()
+        scode = (row["share_code"] or "").strip()
+        unified = scode or sid.upper()
+        while not unified or conn.execute(
+            "SELECT 1 FROM trips WHERE (share_code = ? OR share_id = ?) AND id != ?",
+            (unified, unified, row["id"]),
+        ).fetchone():
+            unified = generate_share_code()
+        if scode != unified or sid != unified:
+            conn.execute(
+                "UPDATE trips SET share_code = ?, share_id = ? WHERE id = ?",
+                (unified, unified, row["id"]),
+            )
+
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_code "
+        "ON trips(share_code) WHERE share_code IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_id "
+        "ON trips(share_id) WHERE share_id IS NOT NULL"
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO trip_members (trip_id, name, role)
+        SELECT t.id, '自分', '幹事'
+        FROM trips t
+        WHERE NOT EXISTS (
+            SELECT 1 FROM trip_members m WHERE m.trip_id = t.id
+        )
+        """
+    )
+
+
 def init_db() -> None:
-    """Create data/upload directories and initialize all tables without seeding mock data."""
+    """Create data/upload directories and initialize/migrate all tables without seeding mock data."""
     get_data_dir().mkdir(parents=True, exist_ok=True)
     get_uploads_dir().mkdir(parents=True, exist_ok=True)
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
-        if "status" not in cols:
-            conn.execute(
-                "ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT '計画中'"
-            )
-        if "share_code" not in cols:
-            conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_code "
-            "ON trips(share_code) WHERE share_code IS NOT NULL"
-        )
-        missing_rows = conn.execute(
-            "SELECT id FROM trips WHERE share_code IS NULL OR share_code = ''"
-        ).fetchall()
-        for row in missing_rows:
-            while True:
-                code = generate_share_code()
-                exists = conn.execute(
-                    "SELECT 1 FROM trips WHERE share_code = ?", (code,)
-                ).fetchone()
-                if not exists:
-                    conn.execute(
-                        "UPDATE trips SET share_code = ? WHERE id = ?",
-                        (code, row["id"]),
-                    )
-                    break
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO trip_members (trip_id, name, role)
-            SELECT t.id, '自分', '幹事'
-            FROM trips t
-            WHERE NOT EXISTS (
-                SELECT 1 FROM trip_members m WHERE m.trip_id = t.id
-            )
-            """
-        )
+        _migrate_trips_and_members(conn)
+
+
+__all__ = [
+    "SHARE_CODE_ALPHABET",
+    "db_session",
+    "generate_share_code",
+    "get_connection",
+    "get_data_dir",
+    "get_db_path",
+    "get_uploads_dir",
+    "init_db",
+]

@@ -40,7 +40,7 @@ def render_home_header(
     """Render the top-level 'trip make' page header without emojis."""
     visited_codes = {v["region_code"] for v in all_visited}
     st.markdown(
-        """
+        f"""
         <style>
           .tm-page-header {{
             display: flex;
@@ -574,7 +574,13 @@ def _render_summary_and_map_section(
                     t_photos = client.list_photos(tid)
                 except ApiClientError:
                     t_photos = []
-                cover_uri = _photo_data_uri(client, t_photos[0]) if t_photos else None
+                header_photo = (
+                    next((p for p in t_photos if p["id"] == t.get("header_photo_id")), None)
+                    if t.get("header_photo_id")
+                    else None
+                )
+                cover_photo = header_photo or (t_photos[0] if t_photos else None)
+                cover_uri = _photo_data_uri(client, cover_photo) if cover_photo else None
                 visited_names = list(dict.fromkeys(regions_by_trip.get(tid, [])))
 
                 with cols[idx % 2]:
