@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 
-from backend.db import db_session, get_uploads_dir
+from backend.repository import get_repository
 from backend.schemas import CollageRequest, PhotoResponse, VisitedRegionInfo
 from backend.services.collage import generate_collage
 from backend.services.exif_geo import (
@@ -26,7 +25,9 @@ def _photo_row_to_response(
     row: dict, auto_marked: VisitedRegionInfo | None = None
 ) -> PhotoResponse:
     code = row["detected_region_code"]
-    pref_name = PREFECTURE_BY_CODE[code]["name"] if code and code in PREFECTURE_BY_CODE else None
+    pref_name = (
+        PREFECTURE_BY_CODE[code]["name"] if code and code in PREFECTURE_BY_CODE else None
+    )
     filename = Path(row["file_path"]).name
     return PhotoResponse(
         id=row["id"],
@@ -47,23 +48,11 @@ def _photo_row_to_response(
 
 @router.get("/api/trips/{trip_id}/photos", response_model=list[PhotoResponse])
 def list_photos(trip_id: int, day_number: Optional[int] = Query(default=None, ge=1)):
-    with db_session() as conn:
-        trip = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
-
-        if day_number is not None:
-            rows = conn.execute(
-                "SELECT * FROM photos WHERE trip_id = ? AND day_number = ? ORDER BY id DESC",
-                (trip_id, day_number),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM photos WHERE trip_id = ? ORDER BY COALESCE(day_number, 9999) ASC, id DESC",
-                (trip_id,),
-            ).fetchall()
-
-        return [_photo_row_to_response(dict(r)) for r in rows]
+    repo = get_repository()
+    if not repo.get_trip(trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
+    rows = repo.list_photos(trip_id, day_number=day_number)
+    return [_photo_row_to_response(r) for r in rows]
 
 
 @router.post(
@@ -91,108 +80,91 @@ async def upload_photo(
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
+    repo = get_repository()
+    if not repo.get_trip(trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
+
     exif = extract_exif_metadata(raw_bytes)
     detected = detect_prefecture(exif["latitude"], exif["longitude"])
     detected_code = detected[0] if detected else None
 
-    with db_session() as conn:
-        trip = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
+    saved = repo.save_photo(
+        trip_id=trip_id,
+        day_number=day_number,
+        orig_name=orig_name,
+        ext=ext,
+        content_type=file.content_type or "image/jpeg",
+        raw_bytes=raw_bytes,
+        exif=exif,
+        detected_code=detected_code,
+    )
 
-        trip_dir = get_uploads_dir() / str(trip_id)
-        trip_dir.mkdir(parents=True, exist_ok=True)
-        unique_name = f"{uuid.uuid4().hex}{ext}"
-        dest_path = trip_dir / unique_name
-        dest_path.write_bytes(raw_bytes)
-
-        rel_path = f"{trip_id}/{unique_name}"
-        cur = conn.execute(
-            """
-            INSERT INTO photos (
-                trip_id, day_number, file_path, original_filename,
-                latitude, longitude, taken_at, detected_region_code
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                trip_id,
-                day_number,
-                rel_path,
-                orig_name,
-                exif["latitude"],
-                exif["longitude"],
-                exif["taken_at"],
-                detected_code,
-            ),
+    auto_marked: VisitedRegionInfo | None = None
+    if detected is not None:
+        reg_code, reg_name = detected
+        repo.add_visited_region(
+            code=reg_code,
+            name=reg_name,
+            trip_id=trip_id,
+            source="exif",
+            user_id="local",
+        )
+        auto_marked = VisitedRegionInfo(
+            region_code=reg_code,
+            region_name=reg_name,
+            source="exif",
         )
 
-        auto_marked: VisitedRegionInfo | None = None
-        if detected is not None:
-            reg_code, reg_name = detected
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO visited_regions (user_id, region_code, region_name, trip_id, source)
-                VALUES ('local', ?, ?, ?, 'exif')
-                """,
-                (reg_code, reg_name, trip_id),
-            )
-            auto_marked = VisitedRegionInfo(
-                region_code=reg_code,
-                region_name=reg_name,
-                source="exif",
-            )
-
-        row = conn.execute("SELECT * FROM photos WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return _photo_row_to_response(dict(row), auto_marked=auto_marked)
+    return _photo_row_to_response(saved, auto_marked=auto_marked)
 
 
 @router.delete("/api/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_photo(photo_id: int):
-    with db_session() as conn:
-        row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Photo not found")
-        file_path = get_uploads_dir() / row["file_path"]
-        conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
-
-    if file_path.exists() and file_path.is_file():
-        file_path.unlink()
+    repo = get_repository()
+    if not repo.get_photo(photo_id):
+        raise HTTPException(status_code=404, detail="Photo not found")
+    repo.delete_photo(photo_id)
 
 
 @router.post("/api/trips/{trip_id}/collage")
 def create_collage(trip_id: int, payload: CollageRequest):
-    with db_session() as conn:
-        trip = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        if not trip:
-            raise HTTPException(status_code=404, detail="Trip not found")
+    repo = get_repository()
+    trip = repo.get_trip(trip_id)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
 
-        if payload.photo_ids:
-            placeholders = ",".join("?" for _ in payload.photo_ids)
-            rows = conn.execute(
-                f"SELECT * FROM photos WHERE trip_id = ? AND id IN ({placeholders}) ORDER BY id ASC",
-                (trip_id, *payload.photo_ids),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM photos WHERE trip_id = ? ORDER BY COALESCE(day_number, 9999) ASC, id ASC",
-                (trip_id,),
-            ).fetchall()
+    all_photos = repo.list_photos(trip_id)
+    if payload.photo_ids:
+        wanted = set(payload.photo_ids)
+        rows = sorted(
+            [p for p in all_photos if p["id"] in wanted], key=lambda r: int(r["id"])
+        )
+    else:
+        rows = sorted(
+            all_photos,
+            key=lambda r: (
+                r["day_number"] if r.get("day_number") is not None else 9999,
+                int(r["id"]),
+            ),
+        )
 
-        if not rows:
-            raise HTTPException(status_code=400, detail="コラージュを作成する写真がありません。")
+    if not rows:
+        raise HTTPException(status_code=400, detail="コラージュを作成する写真がありません。")
 
-        uploads_dir = get_uploads_dir()
-        paths = [uploads_dir / r["file_path"] for r in rows]
+    image_bytes_list: list[bytes] = []
+    for r in rows:
+        data = repo.read_photo_bytes(r["file_path"])
+        if data:
+            image_bytes_list.append(data)
 
-        title = payload.title.strip() or trip["title"]
-        subtitle = payload.subtitle.strip()
-        if not subtitle and trip["destination"]:
-            subtitle = trip["destination"]
+    title = payload.title.strip() or trip["title"]
+    subtitle = payload.subtitle.strip()
+    if not subtitle and trip["destination"]:
+        subtitle = trip["destination"]
 
     try:
         png_bytes = generate_collage(
-            image_paths=paths,
+            image_bytes_list=image_bytes_list,
             template=payload.template,
             title=title,
             subtitle=subtitle,

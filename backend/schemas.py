@@ -65,6 +65,8 @@ class TripUpdate(BaseModel):
 
 class TripResponse(BaseModel):
     id: int
+    share_code: str = ""
+    share_id: str = ""
     title: str
     origin: str
     destination: str
@@ -75,8 +77,14 @@ class TripResponse(BaseModel):
     confirmed_start_date: Optional[str]
     budget: int
     status: str = "計画中"
-    share_code: str = ""
     created_at: str
+
+    @model_validator(mode="after")
+    def sync_share_fields(self) -> "TripResponse":
+        code = (self.share_code or self.share_id or "").strip()
+        self.share_code = code
+        self.share_id = (self.share_id or code).strip()
+        return self
 
 
 # --- Date Search & Candidates ---
@@ -396,3 +404,16 @@ class TripShareInfoResponse(BaseModel):
     member_count: int
     members: list[TripMemberResponse]
     share_summary_text: str
+
+
+# --- Cloud Sync ---
+
+
+class SyncSummaryResponse(BaseModel):
+    synced_trips: int
+    synced_wish_items: int
+    synced_bookings: int
+    synced_candidates: int
+    synced_photos: int
+    synced_regions: int
+    share_ids: list[str]
