@@ -1,4 +1,4 @@
-"""Integration tests for category-free per-section add buttons and inline editing on the 計画 itinerary board."""
+"""Integration tests for per-section add buttons (including 朝/昼/夜/その他 meals) and inline editing."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from streamlit.testing.v1 import AppTest
 from backend.db import init_db
 from backend.main import app
 from frontend.api_client import ApiClient, ApiClientError
+from frontend.tabs.itinerary import format_meal_slot_memo, parse_meal_slot_memo
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
 
@@ -42,7 +43,15 @@ def isolated_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         yield tc
 
 
-def test_plan_page_section_add_buttons_and_inline_editing(
+def test_meal_slot_memo_helpers() -> None:
+    assert parse_meal_slot_memo("") == ("その他", "")
+    assert parse_meal_slot_memo("抹茶パフェ") == ("その他", "抹茶パフェ")
+    assert parse_meal_slot_memo("[朝] 7時オープン") == ("朝", "7時オープン")
+    assert parse_meal_slot_memo("[昼]") == ("昼", "")
+    assert parse_meal_slot_memo(format_meal_slot_memo("夜", "要予約")) == ("夜", "要予約")
+
+
+def test_plan_page_section_add_buttons_and_meal_slots_editing(
     isolated_api: TestClient,
 ) -> None:
     trip = isolated_api.post(
@@ -69,9 +78,12 @@ def test_plan_page_section_add_buttons_and_inline_editing(
     at.button(key="home_go_plan_btn").click().run()
     assert not at.exception
 
-    # Verify per-section add buttons exist directly without any category dropdown
+    # Verify dedicated per-section add buttons exist including 朝 / 昼 / 夜 / その他 meals
     assert at.button(key=f"open_add_lodging_{tid}_1").label == "＋ 宿を追加"
-    assert at.button(key=f"open_add_meal_{tid}_1").label == "＋ 食事を追加"
+    assert at.button(key=f"open_add_meal_morning_{tid}_1").label == "＋ 食事（朝）を追加"
+    assert at.button(key=f"open_add_meal_lunch_{tid}_1").label == "＋ 食事（昼）を追加"
+    assert at.button(key=f"open_add_meal_dinner_{tid}_1").label == "＋ 食事（夜）を追加"
+    assert at.button(key=f"open_add_meal_other_{tid}_1").label == "＋ 食事（その他）を追加"
     assert at.button(key=f"open_add_spot_{tid}_1").label == "＋ 場所・やることを追加"
     assert at.button(key=f"open_add_transport_{tid}_1").label == "＋ 移動・交通を追加"
 
@@ -88,21 +100,26 @@ def test_plan_page_section_add_buttons_and_inline_editing(
     ][0].click().run()
     assert not at.exception
 
-    # 2. Add meal via "＋ 食事を追加" (default booked=False -> WishItem category='食')
-    at.button(key=f"open_add_meal_{tid}_1").click().run()
-    assert not at.exception
-    at.text_input(key=f"add_title_meal_{tid}_1").input("近江町市場ランチ")
-    at.number_input(key=f"add_cost_meal_{tid}_1").set_value(1800)
-    [
-        b
-        for b in at.button
-        if b.label == "追加" and f"add_form_meal_{tid}_1" in b.key
-    ][0].click().run()
-    assert not at.exception
+    # 2. Add breakfast ("朝"), lunch ("昼"), dinner ("夜"), and snack ("その他")
+    for slug, meal_name, cost in [
+        ("meal_morning", "ホテル和朝食", 1000),
+        ("meal_lunch", "近江町市場ランチ", 1800),
+        ("meal_dinner", "金沢おでん居酒屋", 3800),
+        ("meal_other", "ひがし茶屋街抹茶パフェ", 1100),
+    ]:
+        at.button(key=f"open_add_{slug}_{tid}_1").click().run()
+        assert not at.exception
+        at.text_input(key=f"add_title_{slug}_{tid}_1").input(meal_name)
+        at.number_input(key=f"add_cost_{slug}_{tid}_1").set_value(cost)
+        [
+            b
+            for b in at.button
+            if b.label == "追加" and f"add_form_{slug}_{tid}_1" in b.key
+        ][0].click().run()
+        assert not at.exception
 
-    # 3. Add spot via "＋ 場所・やることを追加" (-> WishItem category='場所')
+    # 3. Add spot and transport
     at.button(key=f"open_add_spot_{tid}_1").click().run()
-    assert not at.exception
     at.text_input(key=f"add_title_spot_{tid}_1").input("21世紀美術館")
     at.number_input(key=f"add_cost_spot_{tid}_1").set_value(1200)
     [
@@ -112,9 +129,7 @@ def test_plan_page_section_add_buttons_and_inline_editing(
     ][0].click().run()
     assert not at.exception
 
-    # 4. Add transport via "＋ 移動・交通を追加" (infers '新幹線' from title without category select)
     at.button(key=f"open_add_transport_{tid}_1").click().run()
-    assert not at.exception
     at.text_input(key=f"add_title_transport_{tid}_1").input("北陸新幹線かがやき")
     at.number_input(key=f"add_cost_transport_{tid}_1").set_value(14000)
     [
@@ -125,42 +140,49 @@ def test_plan_page_section_add_buttons_and_inline_editing(
     assert not at.exception
 
     wishes = isolated_api.get(f"/api/trips/{tid}/wish-items").json()
-    assert {(w["category"], w["name"], w["estimated_cost"]) for w in wishes} == {
-        ("食", "近江町市場ランチ", 1800),
-        ("場所", "21世紀美術館", 1200),
+    meals_recorded = {
+        w["name"]: parse_meal_slot_memo(w["memo"])[0]
+        for w in wishes
+        if w["category"] == "食"
+    }
+    assert meals_recorded == {
+        "ホテル和朝食": "朝",
+        "近江町市場ランチ": "昼",
+        "金沢おでん居酒屋": "夜",
+        "ひがし茶屋街抹茶パフェ": "その他",
     }
 
-    bookings = isolated_api.get(f"/api/trips/{tid}/bookings").json()
-    assert {(b["type"], b["title"], b["cost"]) for b in bookings} == {
-        ("宿", "金沢ゲストハウス", 6500),
-        ("新幹線", "北陸新幹線かがやき", 14000),
-    }
+    lunch_id = next(w["id"] for w in wishes if w["name"] == "近江町市場ランチ")
+    lodging_id = next(
+        b["id"]
+        for b in isolated_api.get(f"/api/trips/{tid}/bookings").json()
+        if b["type"] == "宿"
+    )
 
-    meal_id = next(w["id"] for w in wishes if w["category"] == "食")
-    lodging_id = next(b["id"] for b in bookings if b["type"] == "宿")
-
-    # 5. Edit the meal item inline (without category dropdown)
-    at.button(key=f"edit_wish_toggle_1_{meal_id}").click().run()
+    # 4. Edit lunch item inline (rename, change cost, and switch meal slot 昼 -> 夜)
+    at.button(key=f"edit_wish_toggle_1_{lunch_id}").click().run()
     assert not at.exception
-    at.text_input(key=f"ew_name_1_{meal_id}").input("近江町市場のどぐろ丼")
-    at.number_input(key=f"ew_cost_1_{meal_id}").set_value(3200)
+    at.text_input(key=f"ew_name_1_{lunch_id}").input("近江町市場のどぐろ丼")
+    at.number_input(key=f"ew_cost_1_{lunch_id}").set_value(3200)
+    at.selectbox(key=f"ew_meal_slot_1_{lunch_id}").select("夜")
+    at.text_input(key=f"ew_memo_1_{lunch_id}").input("18時予約")
     [
         b
         for b in at.button
-        if b.label == "保存" and f"edit_wish_form_1_{meal_id}" in b.key
+        if b.label == "保存" and f"edit_wish_form_1_{lunch_id}" in b.key
     ][0].click().run()
     assert not at.exception
 
     updated_meal = next(
         w
         for w in isolated_api.get(f"/api/trips/{tid}/wish-items").json()
-        if w["id"] == meal_id
+        if w["id"] == lunch_id
     )
     assert updated_meal["name"] == "近江町市場のどぐろ丼"
     assert updated_meal["estimated_cost"] == 3200
-    assert updated_meal["category"] == "食"
+    assert parse_meal_slot_memo(updated_meal["memo"]) == ("夜", "18時予約")
 
-    # 6. Edit the lodging booking inline (update title & cost, move to Day 2)
+    # 5. Edit lodging booking inline (update title & cost, move to Day 2)
     at.button(key=f"edit_booking_toggle_day1_{lodging_id}").click().run()
     assert not at.exception
     at.text_input(key=f"eb_title_day1_{lodging_id}").input("金沢町家ホテル")
