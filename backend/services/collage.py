@@ -36,6 +36,9 @@ FONT_CANDIDATES = [
     "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/Library/Fonts/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ]
 
@@ -51,9 +54,22 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def _open_rgb_images(image_paths: list[Path], limit: int) -> list[Image.Image]:
+def _open_rgb_images(
+    image_paths: list[Path] | None,
+    limit: int,
+    image_bytes_list: list[bytes] | None = None,
+) -> list[Image.Image]:
     opened: list[Image.Image] = []
-    for path in image_paths[:limit]:
+    if image_bytes_list is not None:
+        for raw in image_bytes_list[:limit]:
+            if not raw:
+                continue
+            with Image.open(BytesIO(raw)) as img:
+                fixed = ImageOps.exif_transpose(img).convert("RGB")
+                opened.append(fixed.copy())
+        return opened
+
+    for path in (image_paths or [])[:limit]:
         if not path.exists():
             continue
         with Image.open(path) as img:
@@ -220,16 +236,19 @@ def _render_magazine(
 
 
 def generate_collage(
-    image_paths: list[Path],
+    image_paths: list[Path] | None = None,
     template: str = "grid",
     title: str = "",
     subtitle: str = "",
     theme: str = "cream",
+    image_bytes_list: list[bytes] | None = None,
 ) -> bytes:
-    """Generate a PNG collage from the given image paths and return its bytes."""
+    """Generate a PNG collage from image paths or raw image bytes and return PNG bytes."""
     palette = THEMES.get(theme, THEMES["cream"])
     limit = 9 if template == "grid" else 4
-    images = _open_rgb_images(image_paths, limit=limit)
+    images = _open_rgb_images(
+        image_paths, limit=limit, image_bytes_list=image_bytes_list
+    )
     if not images:
         raise ValueError("コラージュに使える画像がありません。")
 

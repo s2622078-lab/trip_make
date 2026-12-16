@@ -12,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 from backend.db import init_db
 from backend.main import app
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.japan_map import PREFECTURE_TILES, render_japan_map_html
+from frontend.japan_map import PREFECTURE_SHAPES, render_japan_map_html
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
 
@@ -50,13 +50,16 @@ def test_japan_map_compact_mode_renders_all_47_prefectures(isolated_api: TestCli
     html_default = render_japan_map_html(visited, prefectures)
     html_compact = render_japan_map_html(visited, prefectures, compact=True, borderless=True)
 
-    assert "max-width: 680px;" in html_default
+    assert "max-width: 640px;" in html_default
     assert "max-width: 480px;" in html_compact
     assert "border: none;" in html_compact
     assert "background: transparent;" in html_compact
     assert "達成状況: 1 / 47 都道府県" in html_compact
-    for _, _, _, _, _, short in PREFECTURE_TILES:
-        assert short in html_compact
+    assert len(PREFECTURE_SHAPES) == 47
+    for code, short, _ in PREFECTURE_SHAPES:
+        assert f"({code})" in html_compact
+        for ch in short:
+            assert ch in html_compact
 
 
 def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestClient) -> None:
@@ -66,13 +69,19 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert not at.exception
     assert at.session_state["current_page"] == "home"
 
-    # Sidebar contains top home icon button and "新しい旅行を設定" (no trip selector yet)
+    # Sidebar contains top home icon button, "新しい旅行を設定", and "参加コードで参加" (no trip selector yet)
     assert len(at.sidebar.selectbox) == 0
     assert at.sidebar.button[0].key == "sidebar_home_btn"
-    assert [b.label for b in at.sidebar.button] == ["", "この条件で旅行を作成する"]
+    assert [b.label for b in at.sidebar.button] == [
+        "",
+        "この条件で旅行を作成する",
+        "計画に参加する",
+    ]
     assert any("data:image/png;base64," in m.value for m in at.sidebar.markdown)
-    assert len(at.sidebar.expander) == 1
-    assert at.sidebar.expander[0].label == "新しい旅行を設定"
+    assert [e.label for e in at.sidebar.expander] == [
+        "新しい旅行を設定",
+        "参加コードで参加",
+    ]
 
     # Main Home area has 計画, Wish, and まとめ jump buttons
     assert at.button(key="home_go_plan_btn").label == "計画"
@@ -102,8 +111,7 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     [b for b in at.sidebar.button if b.label == "この条件で旅行を作成する"][0].click().run()
     assert not at.exception
     trips = isolated_api.get("/api/trips").json()
-    assert len(trips) == 1
-    assert trips[0]["title"] == "秋の京都ゆる旅"
+    assert [t["title"] for t in trips] == ["秋の京都ゆる旅", "マイゆる旅"]
 
 
 def test_home_navigation_buttons(isolated_api: TestClient) -> None:

@@ -15,6 +15,7 @@ RegionSource = Literal["exif", "manual"]
 CollageTemplate = Literal["grid", "polaroid", "magazine"]
 CollageTheme = Literal["light", "cream", "dark"]
 TripStatus = Literal["計画中", "旅行中", "完了済み"]
+MemberRole = Literal["幹事", "メンバー"]
 
 
 # --- Trips ---
@@ -58,12 +59,16 @@ class TripUpdate(BaseModel):
     confirmed_start_date: Optional[dt.date] = None
     budget: Optional[int] = Field(default=None, ge=0)
     status: Optional[TripStatus] = None
+    header_photo_id: Optional[int] = Field(default=None, ge=1)
     clear_must_include_date: bool = False
     clear_confirmed_start_date: bool = False
+    clear_header_photo: bool = False
 
 
 class TripResponse(BaseModel):
     id: int
+    share_code: str = ""
+    share_id: str = ""
     title: str
     origin: str
     destination: str
@@ -74,7 +79,16 @@ class TripResponse(BaseModel):
     confirmed_start_date: Optional[str]
     budget: int
     status: str = "計画中"
+    header_photo_id: Optional[int] = None
+    header_image_url: Optional[str] = None
     created_at: str
+
+    @model_validator(mode="after")
+    def sync_share_fields(self) -> "TripResponse":
+        code = (self.share_code or self.share_id or "").strip()
+        self.share_code = code
+        self.share_id = (self.share_id or code).strip()
+        return self
 
 
 # --- Date Search & Candidates ---
@@ -340,3 +354,70 @@ class TripRecommendationResponse(BaseModel):
     transport_options: list[TransportRecommendation]
     lodging_options: list[LodgingRecommendation]
     disclaimer: str
+
+
+# --- Collaboration & Sharing ---
+
+
+class TripMemberCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    role: MemberRole = "メンバー"
+
+
+class TripMemberUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    role: Optional[MemberRole] = None
+
+
+class TripMemberResponse(BaseModel):
+    id: int
+    trip_id: int
+    name: str
+    role: str
+    joined_at: str
+
+
+class TripJoinRequest(BaseModel):
+    share_code: str = Field(min_length=1, max_length=32)
+    member_name: str = Field(min_length=1, max_length=60)
+    role: MemberRole = "メンバー"
+
+
+class TripJoinResponse(BaseModel):
+    trip: TripResponse
+    member: TripMemberResponse
+
+
+class TripCommentCreate(BaseModel):
+    author_name: str = Field(min_length=1, max_length=60)
+    body: str = Field(min_length=1, max_length=1000)
+
+
+class TripCommentResponse(BaseModel):
+    id: int
+    trip_id: int
+    author_name: str
+    body: str
+    created_at: str
+
+
+class TripShareInfoResponse(BaseModel):
+    trip_id: int
+    title: str
+    share_code: str
+    member_count: int
+    members: list[TripMemberResponse]
+    share_summary_text: str
+
+
+# --- Cloud Sync ---
+
+
+class SyncSummaryResponse(BaseModel):
+    synced_trips: int
+    synced_wish_items: int
+    synced_bookings: int
+    synced_candidates: int
+    synced_photos: int
+    synced_regions: int
+    share_ids: list[str]

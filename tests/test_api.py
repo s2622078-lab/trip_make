@@ -381,3 +381,202 @@ def test_recommendations_mainland_island_unknown_and_wishlist(client: TestClient
     assert rec_unk.json()["distance_km"] is None
     assert len(rec_unk.json()["transport_options"]) >= 2
     assert len(rec_unk.json()["lodging_options"]) >= 3
+
+
+def test_trip_collaboration_share_join_members_and_comments(client: TestClient) -> None:
+    trip = client.post(
+        "/api/trips",
+        json={
+            "title": "卒業旅行金沢",
+            "origin": "東京",
+            "destination": "金沢",
+            "start_window": "2026-09-10",
+            "end_window": "2026-09-15",
+            "nights": 2,
+            "budget": 60000,
+        },
+    ).json()
+    tid = trip["id"]
+    code = trip["share_code"]
+    assert len(code) == 8
+
+    # Creator ("自分" as 幹事) is enrolled automatically
+    init_members = client.get(f"/api/trips/{tid}/members").json()
+    assert [(m["name"], m["role"]) for m in init_members] == [("自分", "幹事")]
+
+    # Add organizer directly
+    m1 = client.post(
+        f"/api/trips/{tid}/members",
+        json={"name": "たろう", "role": "幹事"},
+    )
+    assert m1.status_code == 201
+    assert m1.json()["role"] == "幹事"
+
+    # Duplicate member name returns 409
+    dup = client.post(
+        f"/api/trips/{tid}/members",
+        json={"name": "たろう", "role": "メンバー"},
+    )
+    assert dup.status_code == 409
+
+    # Join via lowercase share code
+    joined = client.post(
+        "/api/trips/join",
+        json={"share_code": code.lower(), "member_name": "はなこ"},
+    )
+    assert joined.status_code == 200
+    assert joined.json()["trip"]["id"] == tid
+    assert joined.json()["member"]["name"] == "はなこ"
+
+    # Invalid share code returns 404
+    bad_join = client.post(
+        "/api/trips/join",
+        json={"share_code": "INVALID0", "member_name": "じろう"},
+    )
+    assert bad_join.status_code == 404
+
+    # Add & list & delete comment
+    c1 = client.post(
+        f"/api/trips/{tid}/comments",
+        json={"author_name": "はなこ", "body": "兼六園は1日目に行きたい！"},
+    )
+    assert c1.status_code == 201
+    comments = client.get(f"/api/trips/{tid}/comments").json()
+    assert len(comments) == 1
+    assert comments[0]["author_name"] == "はなこ"
+
+    # Share summary includes members (自分 + たろう + はなこ = 3), per-person budget, and invite code
+    client.post(
+        f"/api/trips/{tid}/wish-items",
+        json={
+            "category": "場所",
+            "name": "兼六園",
+            "estimated_cost": 1500,
+            "assigned_day": 1,
+        },
+    )
+    share = client.get(f"/api/trips/{tid}/share")
+    assert share.status_code == 200
+    share_data = share.json()
+    assert share_data["member_count"] == 3
+    assert share_data["share_code"] == code
+    assert "1人あたり概算目安: ¥500" in share_data["share_summary_text"]
+    assert f"参加コード: {code}" in share_data["share_summary_text"]
+
+    # Update member role & name via PATCH
+    hanako_id = joined.json()["member"]["id"]
+    upd_m = client.patch(
+        f"/api/trips/{tid}/members/{hanako_id}",
+        json={"name": "はなこ改", "role": "幹事"},
+    )
+    assert upd_m.status_code == 200
+    assert upd_m.json()["name"] == "はなこ改"
+    assert upd_m.json()["role"] == "幹事"
+
+    # A second trip starts with "自分" and has its own independent member list
+    trip2 = client.post(
+        "/api/trips",
+        json={
+            "title": "家族で箱根",
+            "origin": "東京",
+            "destination": "箱根",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-03",
+            "nights": 1,
+            "budget": 40000,
+        },
+    ).json()
+    assert [(m["name"], m["role"]) for m in client.get(f"/api/trips/{trip2['id']}/members").json()] == [
+        ("自分", "幹事")
+    ]
+    assert (
+        client.post(
+            f"/api/trips/{trip2['id']}/members",
+            json={"name": "さくら", "role": "メンバー"},
+        ).status_code
+        == 201
+    )
+    assert [m["name"] for m in client.get(f"/api/trips/{trip2['id']}/members").json()] == [
+        "自分",
+        "さくら",
+    ]
+
+    # Delete comment & member
+    assert client.delete(f"/api/trips/{tid}/comments/{comments[0]['id']}").status_code == 204
+    assert client.delete(f"/api/trips/{tid}/members/{m1.json()['id']}").status_code == 204
+    assert len(client.get(f"/api/trips/{tid}/members").json()) == 2
+
+
+def test_trip_summary_header_photo_selection_and_cleanup(client: TestClient) -> None:
+    trip1 = client.post(
+        "/api/trips",
+        json={
+            "title": "長崎ヘッダーテスト旅",
+            "origin": "東京",
+            "destination": "長崎",
+            "start_window": "2026-11-01",
+            "end_window": "2026-11-05",
+            "nights": 2,
+            "budget": 45000,
+        },
+    ).json()
+    trip2 = client.post(
+        "/api/trips",
+        json={
+            "title": "別旅行",
+            "origin": "東京",
+            "destination": "仙台",
+            "start_window": "2026-11-10",
+            "end_window": "2026-11-12",
+            "nights": 1,
+            "budget": 25000,
+        },
+    ).json()
+    tid = trip1["id"]
+    assert trip1["header_photo_id"] is None
+    assert trip1["header_image_url"] is None
+
+    buf1, buf2 = BytesIO(), BytesIO()
+    Image.new("RGB", (120, 90), color=(10, 120, 220)).save(buf1, format="JPEG")
+    Image.new("RGB", (120, 90), color=(220, 100, 40)).save(buf2, format="JPEG")
+    p1 = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("first.jpg", buf1.getvalue(), "image/jpeg")},
+    ).json()
+    p2 = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("second.jpg", buf2.getvalue(), "image/jpeg")},
+    ).json()
+    other_p = client.post(
+        f"/api/trips/{trip2['id']}/photos",
+        files={"file": ("other.jpg", buf1.getvalue(), "image/jpeg")},
+    ).json()
+
+    # Reject photo from another trip
+    bad = client.patch(f"/api/trips/{tid}", json={"header_photo_id": other_p["id"]})
+    assert bad.status_code == 404
+
+    # Set p1 as header photo
+    upd = client.patch(f"/api/trips/{tid}", json={"header_photo_id": p1["id"]})
+    assert upd.status_code == 200
+    assert upd.json()["header_photo_id"] == p1["id"]
+    assert upd.json()["header_image_url"] == p1["image_url"]
+
+    # Switch to p2, then clear manually
+    upd2 = client.patch(f"/api/trips/{tid}", json={"header_photo_id": p2["id"]})
+    assert upd2.status_code == 200
+    assert upd2.json()["header_photo_id"] == p2["id"]
+    assert upd2.json()["header_image_url"] == p2["image_url"]
+
+    # Deleting the chosen header photo clears header_photo_id automatically
+    assert client.delete(f"/api/photos/{p2['id']}").status_code == 204
+    after_del = client.get(f"/api/trips/{tid}").json()
+    assert after_del["header_photo_id"] is None
+    assert after_del["header_image_url"] is None
+
+    # Set p1 again and clear via clear_header_photo
+    client.patch(f"/api/trips/{tid}", json={"header_photo_id": p1["id"]})
+    cleared = client.patch(f"/api/trips/{tid}", json={"clear_header_photo": True})
+    assert cleared.status_code == 200
+    assert cleared.json()["header_photo_id"] is None
+    assert cleared.json()["header_image_url"] is None
