@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
 
@@ -24,10 +25,21 @@ from backend.services.recommendations import build_trip_recommendations
 router = APIRouter(prefix="/api/trips", tags=["trips"])
 
 
-def _row_to_trip(row) -> dict:
+def _row_to_trip(row, conn=None) -> dict:
     d = dict(row)
     if d.get("share_code") is None:
         d["share_code"] = ""
+    header_id = d.get("header_photo_id")
+    d["header_image_url"] = None
+    if header_id is not None and conn is not None:
+        ph = conn.execute(
+            "SELECT file_path FROM photos WHERE id = ? AND trip_id = ?",
+            (header_id, d["id"]),
+        ).fetchone()
+        if ph:
+            d["header_image_url"] = f"/api/uploads/{d['id']}/{Path(ph['file_path']).name}"
+        else:
+            d["header_photo_id"] = None
     return d
 
 
@@ -35,14 +47,14 @@ def _get_trip_or_404(conn, trip_id: int) -> dict:
     row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Trip not found")
-    return _row_to_trip(row)
+    return _row_to_trip(row, conn)
 
 
 @router.get("", response_model=list[TripResponse])
 def list_trips():
     with db_session() as conn:
         rows = conn.execute("SELECT * FROM trips ORDER BY created_at DESC, id DESC").fetchall()
-        return [_row_to_trip(r) for r in rows]
+        return [_row_to_trip(r, conn) for r in rows]
 
 
 @router.post("", response_model=TripResponse, status_code=status.HTTP_201_CREATED)
@@ -83,7 +95,7 @@ def create_trip(payload: TripCreate):
             (trip_id,),
         )
         row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        return _row_to_trip(row)
+        return _row_to_trip(row, conn)
 
 
 @router.get("/{trip_id}", response_model=TripResponse)
@@ -133,11 +145,27 @@ def update_trip(trip_id: int, payload: TripUpdate):
         else:
             confirmed_start = existing["confirmed_start_date"]
 
+        if payload.clear_header_photo:
+            header_photo_id = None
+        elif payload.header_photo_id is not None:
+            ph = conn.execute(
+                "SELECT id FROM photos WHERE id = ? AND trip_id = ?",
+                (payload.header_photo_id, trip_id),
+            ).fetchone()
+            if not ph:
+                raise HTTPException(
+                    status_code=404, detail="指定された写真がこの旅行に見つかりません。"
+                )
+            header_photo_id = payload.header_photo_id
+        else:
+            header_photo_id = existing.get("header_photo_id")
+
         conn.execute(
             """
             UPDATE trips
             SET title = ?, origin = ?, destination = ?, start_window = ?, end_window = ?,
-                nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?
+                nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?,
+                header_photo_id = ?
             WHERE id = ?
             """,
             (
@@ -151,11 +179,12 @@ def update_trip(trip_id: int, payload: TripUpdate):
                 confirmed_start,
                 payload.budget if payload.budget is not None else existing["budget"],
                 payload.status if payload.status is not None else existing.get("status", "計画中"),
+                header_photo_id,
                 trip_id,
             ),
         )
         row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-        return _row_to_trip(row)
+        return _row_to_trip(row, conn)
 
 
 @router.delete("/{trip_id}", status_code=status.HTTP_204_NO_CONTENT)

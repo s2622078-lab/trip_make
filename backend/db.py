@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS trips (
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
     share_code TEXT,
+    header_photo_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -172,6 +173,8 @@ def init_db() -> None:
             )
         if "share_code" not in cols:
             conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
+        if "header_photo_id" not in cols:
+            conn.execute("ALTER TABLE trips ADD COLUMN header_photo_id INTEGER")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_code "
             "ON trips(share_code) WHERE share_code IS NOT NULL"

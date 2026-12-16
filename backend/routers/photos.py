@@ -154,6 +154,7 @@ def delete_photo(photo_id: int):
         if not row:
             raise HTTPException(status_code=404, detail="Photo not found")
         file_path = get_uploads_dir() / row["file_path"]
+        conn.execute("UPDATE trips SET header_photo_id = NULL WHERE header_photo_id = ?", (photo_id,))
         conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
 
     if file_path.exists() and file_path.is_file():

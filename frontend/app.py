@@ -271,7 +271,13 @@ def _get_trip_members_safe(client: ApiClient, trip_id: int) -> list[dict[str, An
         return []
 
 
-def _render_trip_hero(trip: dict[str, Any], members: list[dict[str, Any]] | None = None) -> None:
+def _render_trip_hero(
+    trip: dict[str, Any],
+    members: list[dict[str, Any]] | None = None,
+    *,
+    client: ApiClient | None = None,
+    show_header_cover: bool = False,
+) -> None:
     route_txt = f"{trip['origin'] or '出発地未定'} → {trip['destination'] or '目的地未定'}"
     if trip["confirmed_start_date"]:
         c_start = date.fromisoformat(trip["confirmed_start_date"])
@@ -299,9 +305,28 @@ def _render_trip_hero(trip: dict[str, Any], members: list[dict[str, Any]] | None
     share_code = (trip.get("share_code") or "").strip()
     share_txt = f" | 参加コード: {html.escape(share_code)}" if share_code else ""
 
+    cover_html = ""
+    if show_header_cover and client is not None and trip.get("header_image_url"):
+        cover_uri = _photo_data_uri(
+            client,
+            {"image_url": trip["header_image_url"], "original_filename": "header.jpg"},
+        )
+        if cover_uri:
+            cover_html = (
+                "<div style='position:relative;margin:-16px -20px 14px -20px;overflow:hidden;"
+                "border-radius:14px 14px 0 0;max-height:220px;'>"
+                f"<img src='{cover_uri}' alt='まとめヘッダー画像' "
+                "style='width:100%;height:220px;object-fit:cover;display:block;' />"
+                "<span style='position:absolute;top:12px;left:14px;background:rgba(15,118,110,0.92);"
+                "color:#FFFFFF;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;"
+                "box-shadow:0 2px 6px rgba(15,23,42,0.22);'>✓ ヘッダー画像に選択済み</span>"
+                "</div>"
+            )
+
     st.markdown(
         f"""
         <div class="trip-hero">
+          {cover_html}
           <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
             {html.escape(route_txt)} | {html.escape(date_txt)} | 総予算: ¥{trip['budget']:,}{members_txt}{share_txt}
@@ -505,7 +530,12 @@ def main() -> None:
         editing_id = st.session_state.get("summary_editing_trip_id")
         editing_trip = trip_map.get(editing_id) if editing_id is not None else None
         if editing_trip is not None:
-            _render_trip_hero(editing_trip, _get_trip_members_safe(client, editing_trip["id"]))
+            _render_trip_hero(
+                editing_trip,
+                _get_trip_members_safe(client, editing_trip["id"]),
+                client=client,
+                show_header_cover=True,
+            )
         render_summary_page(client, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_HOME:
         if trip is not None:

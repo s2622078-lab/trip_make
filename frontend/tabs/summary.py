@@ -85,14 +85,32 @@ def render_summary_page(
                 label = format_trip_archive_label(t)
                 place = (t.get("destination") or "").strip()
                 try:
-                    n_photos = len(client.list_photos(tid))
+                    t_photos = client.list_photos(tid)
                 except ApiClientError:
-                    n_photos = 0
+                    t_photos = []
+                n_photos = len(t_photos)
+                thumb_url = t.get("header_image_url") or (
+                    t_photos[0]["image_url"] if t_photos else None
+                )
                 visited_names = list(dict.fromkeys(regions_by_trip.get(tid, [])))
                 visited_txt = "・".join(visited_names) if visited_names else "未記録"
 
                 with st.container(border=True):
-                    c_title, c_meta, c_btn = st.columns([3.2, 2.2, 1.0])
+                    c_thumb, c_title, c_meta, c_btn = st.columns([1.1, 2.4, 2.0, 1.0])
+                    with c_thumb:
+                        if thumb_url:
+                            try:
+                                thumb_bytes = client.fetch_photo_bytes(thumb_url)
+                                st.image(thumb_bytes, use_container_width=True)
+                            except ApiClientError:
+                                st.caption("No Image")
+                        else:
+                            st.markdown(
+                                "<div style='height:76px;background:#F1F5F9;border-radius:8px;"
+                                "display:flex;align-items:center;justify-content:center;"
+                                "color:#94A3B8;font-size:12px;'>No Photo</div>",
+                                unsafe_allow_html=True,
+                            )
                     with c_title:
                         st.markdown(f"#### {label}")
                         if place and t["title"] != place:
@@ -250,6 +268,62 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
     if not photos:
         st.info("まだ写真がアップロードされていません。")
     else:
+        current_header_id = trip.get("header_photo_id")
+        photo_by_id = {ph["id"]: ph for ph in photos}
+        header_options: list[int | None] = [None] + [ph["id"] for ph in photos]
+        header_idx = (
+            header_options.index(current_header_id) if current_header_id in photo_by_id else 0
+        )
+
+        with st.container(border=True):
+            if current_header_id in photo_by_id:
+                cur_ph = photo_by_id[current_header_id]
+                st.markdown(
+                    f"<div style='display:inline-flex;align-items:center;gap:6px;"
+                    f"background:#DCFCE7;color:#15803D;border:1px solid #86EFAC;"
+                    f"border-radius:999px;padding:3px 12px;font-size:13px;font-weight:700;"
+                    f"margin-bottom:8px;'>✓ ヘッダーに選択済み: #{current_header_id} {cur_ph['original_filename']}</div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.caption("現在は「自動（最新の写真）」が表紙に使われます。下の写真からヘッダー画像を選べます。")
+            hs_c1, hs_c2 = st.columns([3.0, 1.2])
+            chosen_header_id = hs_c1.selectbox(
+                "まとめのヘッダー画像（ホーム・まとめ一覧の表紙にも使われます）",
+                options=header_options,
+                index=header_idx,
+                format_func=lambda pid: (
+                    "自動（最新の写真）"
+                    if pid is None
+                    else ("【選択済み】" if pid == current_header_id else "")
+                    + f"#{pid} {photo_by_id[pid]['original_filename']}"
+                    + (
+                        f" ({photo_by_id[pid]['day_number']}日目)"
+                        if photo_by_id[pid].get("day_number")
+                        else ""
+                    )
+                ),
+                key=f"header_photo_sel_{trip_id}",
+            )
+            with hs_c2:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "ヘッダーを更新",
+                    key=f"apply_header_photo_btn_{trip_id}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    try:
+                        if chosen_header_id is None:
+                            client.update_trip(trip_id, {"clear_header_photo": True})
+                            st.toast("ヘッダー画像を自動に戻しました。")
+                        else:
+                            client.update_trip(trip_id, {"header_photo_id": chosen_header_id})
+                            st.toast("まとめのヘッダー画像を設定しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
         selected_photo_ids = [
             ph["id"] for ph in photos if st.session_state.get(f"sel_photo_{ph['id']}", False)
         ]
@@ -273,21 +347,44 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
         photo_btn_css: list[str] = []
         for idx, ph in enumerate(photos):
             with cols[idx % 4]:
-                with st.container(border=True):
-                    st.checkbox("選択", key=f"sel_photo_{ph['id']}")
+                is_header = ph["id"] == current_header_id
+                with st.container(border=True, key=f"summary_photo_card_{ph['id']}"):
+                    top_l, top_r = st.columns([1.0, 1.8])
+                    top_l.checkbox("選択", key=f"sel_photo_{ph['id']}")
+                    if is_header:
+                        top_r.markdown(
+                            "<div style='text-align:right;margin-top:4px;'>"
+                            "<span style='background:#DCFCE7;color:#15803D;"
+                            "border:1px solid #86EFAC;border-radius:999px;"
+                            "padding:2px 9px;font-size:12px;font-weight:700;'>"
+                            "✓ ヘッダー選択済み</span></div>",
+                            unsafe_allow_html=True,
+                        )
                     img_bytes = client.fetch_photo_bytes(ph["image_url"])
                     import base64
                     b64 = base64.b64encode(img_bytes).decode("ascii")
                     pid = ph["id"]
+                    card_border_css = (
+                        f"""
+                        .st-key-summary_photo_card_{pid} {{
+                          border: 2px solid #0F766E !important;
+                          background-color: #F0FDF4 !important;
+                        }}
+                        """
+                        if is_header
+                        else ""
+                    )
+                    img_border = "3px solid #0F766E" if is_header else "1px solid #E2E8F0"
                     photo_btn_css.append(
                         f"""
+                        {card_border_css}
                         .st-key-summary_zoom_photo_{pid} button {{
                           width: 100% !important;
                           height: 150px !important;
                           min-height: 150px !important;
                           padding: 0 !important;
                           border-radius: 8px !important;
-                          border: 1px solid #E2E8F0 !important;
+                          border: {img_border} !important;
                           background-image: url("data:image/jpeg;base64,{b64}") !important;
                           background-size: cover !important;
                           background-position: center !important;
@@ -303,6 +400,29 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
                     loc_lbl = ph["detected_region_name"] or "位置情報なし"
                     st.caption(f"{ph['original_filename']}\n{day_lbl} | {loc_lbl}")
+                    if is_header:
+                        if st.button(
+                            "選択済み（解除）",
+                            key=f"clear_header_photo_{ph['id']}",
+                            type="primary",
+                            use_container_width=True,
+                        ):
+                            try:
+                                client.update_trip(trip_id, {"clear_header_photo": True})
+                                st.rerun()
+                            except ApiClientError as exc:
+                                st.error(str(exc))
+                    else:
+                        if st.button(
+                            "ヘッダーに設定",
+                            key=f"set_header_photo_{ph['id']}",
+                            use_container_width=True,
+                        ):
+                            try:
+                                client.update_trip(trip_id, {"header_photo_id": ph["id"]})
+                                st.rerun()
+                            except ApiClientError as exc:
+                                st.error(str(exc))
                     if st.button("削除", key=f"del_photo_{ph['id']}", use_container_width=True):
                         client.delete_photo(ph["id"])
                         st.session_state.pop(f"sel_photo_{ph['id']}", None)
