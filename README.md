@@ -1,51 +1,73 @@
 # ゆる旅プランナー (Trip Make)
 
-「日程には余裕があるが、予算は抑えたい層」に向けた、**安さ優先・時間軸なしのゆるい旅行計画アプリ**のプロトタイプです。
+「日程には余裕があるが、予算は抑えたい層」に向けた、**安さ優先・時間軸なしのゆるい旅行計画アプリ**です。
+**Supabase クラウド同期**および **Streamlit Community Cloud** での公開に対応しており、計画ごとに発行される **計画ID（共有ID）** を共有することで複数人で閲覧・共同編集できます。
 
-- **フロントエンド**: Streamlit (`frontend/`)
-- **バックエンド API**: FastAPI (`backend/`)
-- **データ保存**: ローカル SQLite (`data/trip_make.db`) ＋ 写真ファイル (`data/uploads/`)
-- **モックデータなし**: 初回起動時は空の状態からスタートし、入力したデータのみが SQLite に永続化されます。
+## 主な特徴
 
-## 主な機能
+- **計画ID（共有ID）による複数人共同編集**
+  - 旅行計画を1つ作成するごとに固有の 10桁の計画ID（例: `k9Qx2mP4vL`）が自動発行されます。
+  - クラウド公開時は「その端末で作成した計画」または「計画ID / 共有URL（`?share=計画ID`）で開いた計画」だけが表示されるため、別グループの友人に他の旅行計画が見えることはありません。
+  - 計画IDを共有されたメンバーは全員、日程候補・予約・Wish・予定ボード・写真・コラージュを閲覧・編集できます。
+- **Supabase 同期 ＆ ローカル SQLite 両対応**
+  - `SUPABASE_URL` と `SUPABASE_KEY` を設定すると Supabase（PostgreSQL + Supabase Storage）へリアルタイム保存されます。
+  - 未設定時はローカル SQLite（`data/trip_make.db`）でそのまま動作し、後からサイドバーの「ローカルSQLiteをSupabaseへ同期」ボタン1つで既存データを Supabase にアップロードできます。
+- **Streamlit Community Cloud 単体デプロイ対応**
+  - `API_BASE_URL` 未設定時は FastAPI ルーターをアプリ内（in-process ASGI）で直接実行するため、別途バックエンドサーバーをホスティングする必要がありません。
 
-1. **📅 日程＆予約**
-   - 「出発可能期間」「泊数」「絶対にいたい日（任意）」から全日程パターンを自動生成
-   - Google Flights / Skyscanner / 楽天トラベル / じゃらん / Google Hotels の検索リンクを日程別に自動生成
-   - 調べた実価格（交通費・宿代）を登録して最安順にランキング表示＆日程確定
-   - 予約確認メール本文・URLの貼り付けから種別・タイトル・日付・金額・URLを自動抽出して登録
+---
 
-2. **✨ ウィッシュリスト**
-   - 行きたい場所・グルメ・体験・宿のストックと予算感タグ（`無料` / `安い` / `高め`）
-   - GoogleマップやSNSの共有テキスト・URLからの自動入力補助
-   - エリアごとの自動グルーピング＆日程へのワンクリック配置
+## 1. Supabase のセットアップ手順
 
-3. **🗂️ 旅行計画（予定）**
-   - 時間軸のない「1日＝1ボード（または1日タブ）」UI
-   - 固定枠「今日の宿」＋自由枠「食事」「行きたい場所・やること」
-   - 予算メーター（設定予算・予約＋配置済み概算・残額・日別小計）とエリア分散チェック
-   - 日別写真アルバム
+1. [Supabase](https://supabase.com/) で新規プロジェクトを作成します。
+2. Supabase ダッシュボード左メニューの **SQL Editor** を開き、`supabase/schema.sql` の中身をすべて貼り付けて **Run** を押します。
+   - これにより `trips`, `date_candidates`, `wish_items`, `bookings`, `photos`, `visited_regions` テーブル、RLSポリシー、および写真保存用の `trip-photos` Storageバケットが一括作成されます。
+3. **Project Settings > API** から以下の2つを控えます。
+   - **Project URL**（`https://xxxx.supabase.co`）
+   - **API Key**（`anon` `public` キー、またはサーバー専用の `service_role` キー）
 
-4. **🗺️ 旅行まとめ**
-   - 写真アップロード＆Exif（撮影日時・GPS緯度経度）解析による都道府県自動判定
-   - 日本47都道府県のSVG白地図塗りつぶし（Exif自動 / 手動登録を色分け表示）
-   - SNS用コラージュ自動生成（グリッド / ポラロイド風 / マガジン風・PNGダウンロード対応）
+---
 
-## セットアップと起動
+## 2. Streamlit Community Cloud へのデプロイ手順
+
+1. このリポジトリを GitHub に push します（`.env` や `.streamlit/secrets.toml`、`data/` は `.gitignore` により除外されます）。
+2. [Streamlit Community Cloud](https://share.streamlit.io/) にログインし、**Create app** を押します。
+   - **Repository**: GitHub リポジトリを選択
+   - **Branch**: `cloud`（または `main`）
+   - **Main file path**: `streamlit_app.py`（`frontend/app.py` でも動作します）
+3. **Advanced settings... > Secrets** に `.streamlit/secrets.toml.example` を参考に以下を入力します。
+
+```toml
+SUPABASE_URL = "https://YOUR_PROJECT_REF.supabase.co"
+SUPABASE_KEY = "YOUR_SUPABASE_KEY"
+SUPABASE_STORAGE_BUCKET = "trip-photos"
+APP_PUBLIC_URL = "https://your-app-name.streamlit.app"
+```
+
+4. **Deploy!** を押すと公開完了です。
+
+---
+
+## 3. ローカルでの起動方法
 
 ```bash
 # 仮想環境作成（Python 3.11）
 /opt/homebrew/bin/python3.11 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# バックエンド(8000)とフロントエンド(8501)を同時起動
+# (任意) ローカルでも Supabase に繋ぐ場合は .env を作成
+cp .env.example .env
+# .env に SUPABASE_URL と SUPABASE_KEY を記入
+
+# 方法A: Streamlit 単体起動（in-process モード）
+.venv/bin/streamlit run streamlit_app.py
+
+# 方法B: FastAPI(8000) + Streamlit(8501) 同時起動
 ./run.sh
 ```
-
-ブラウザで `http://127.0.0.1:8501` を開いて利用できます。
 
 ## テスト実行
 
 ```bash
-.venv/bin/pytest -v tests/test_api.py
+PYTHONPATH=. .venv/bin/pytest -v
 ```
