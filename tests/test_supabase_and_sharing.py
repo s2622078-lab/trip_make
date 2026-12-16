@@ -36,6 +36,8 @@ class FakeSupabaseBackend:
             "bookings": [],
             "photos": [],
             "visited_regions": [],
+            "trip_members": [],
+            "trip_comments": [],
         }
         self.counters: dict[str, int] = {k: 1 for k in self.tables}
         self.storage: dict[str, bytes] = {}
@@ -95,9 +97,10 @@ class FakeSupabaseBackend:
         if request.method == "GET":
             matched = [dict(r) for r in rows if self._matches(r, params)]
             if "order" in params:
-                # Reverse id order for created_at.desc,id.desc
                 if "id.desc" in params["order"][0]:
                     matched.sort(key=lambda r: -int(r["id"]))
+                elif "id.asc" in params["order"][0]:
+                    matched.sort(key=lambda r: int(r["id"]))
             if "limit" in params:
                 matched = matched[: int(params["limit"][0])]
             return httpx.Response(200, json=matched)
@@ -115,7 +118,8 @@ class FakeSupabaseBackend:
             new_row = dict(body)
             new_row["id"] = self.counters[table]
             self.counters[table] += 1
-            new_row.setdefault("created_at", "2026-12-15T13:00:00+00:00")
+            ts_col = "joined_at" if table == "trip_members" else "created_at"
+            new_row.setdefault(ts_col, "2026-12-15T13:00:00+00:00")
             rows.append(new_row)
             return httpx.Response(201, json=[dict(new_row)])
 
@@ -131,7 +135,14 @@ class FakeSupabaseBackend:
         if request.method == "DELETE":
             if table == "trips":
                 deleted_ids = {r["id"] for r in rows if self._matches(r, params)}
-                for child_tbl in ("date_candidates", "wish_items", "bookings", "photos"):
+                for child_tbl in (
+                    "date_candidates",
+                    "wish_items",
+                    "bookings",
+                    "photos",
+                    "trip_members",
+                    "trip_comments",
+                ):
                     self.tables[child_tbl] = [
                         c
                         for c in self.tables[child_tbl]
@@ -193,8 +204,10 @@ def test_share_id_filtering_and_lookup_api(
             },
         ).json()
 
-        assert len(t1["share_id"]) == 10
-        assert len(t2["share_id"]) == 10
+        assert len(t1["share_id"]) == 8
+        assert len(t2["share_id"]) == 8
+        assert t1["share_code"] == t1["share_id"]
+        assert t2["share_code"] == t2["share_id"]
         assert t1["share_id"] != t2["share_id"]
 
         # Empty share_ids filter hides all trips
@@ -350,6 +363,7 @@ def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
     monkeypatch.setattr("backend.routers.bookings.get_repository", lambda: sb_repo)
     monkeypatch.setattr("backend.routers.photos.get_repository", lambda: sb_repo)
     monkeypatch.setattr("backend.routers.regions.get_repository", lambda: sb_repo)
+    monkeypatch.setattr("backend.routers.collaboration.get_repository", lambda: sb_repo)
     monkeypatch.setattr("backend.main.get_repository", lambda: sb_repo)
 
     # Confirm ApiClient uses in-process ASGI mode without needing uvicorn
@@ -390,9 +404,10 @@ def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
     sidebar_labels_initial = [b.label for b in user_b.sidebar.button]
     assert not any("金沢" in lbl or "福岡" in lbl for lbl in sidebar_labels_initial)
 
-    # User B pastes shared_trip's Share ID on Home and clicks "共有計画を開く"
-    user_b.text_input(key="home_empty_join_share_input").input(shared_trip["share_id"])
-    user_b.button(key="home_empty_join_share_btn").click().run()
+    # User B enters shared_trip's Share Code in sidebar "参加コードで参加" and joins as "はなこ"
+    user_b.sidebar.text_input(key="sidebar_join_code").input(shared_trip["share_code"])
+    user_b.sidebar.text_input(key="sidebar_join_name").input("はなこ")
+    [b for b in user_b.sidebar.button if b.label == "計画に参加する"][0].click().run()
     assert not user_b.exception
     assert user_b.session_state["selected_trip_id"] == shared_trip["id"]
 
@@ -401,7 +416,13 @@ def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
     assert any("金沢" in lbl for lbl in sidebar_labels_after)
     assert not any("福岡" in lbl for lbl in sidebar_labels_after)
 
+    # Verify User B was added to shared_trip's members in Supabase
+    members = direct_client.list_members(shared_trip["id"])
+    assert {m["name"] for m in members} == {"自分", "はなこ"}
+
     # User B edits the shared trip (adds a Wish item on the Wish page)
+    user_b.button(key="back_home_btn_plan").click().run()
+    assert not user_b.exception
     user_b.button(key="home_go_wishlist_btn").click().run()
     assert not user_b.exception
     user_b.text_input(key=f"w_name_{shared_trip['id']}").input("近江町市場海鮮丼")

@@ -17,7 +17,7 @@ from backend.repository import (
     SupabaseRepository,
     get_repository,
 )
-from backend.routers import bookings, photos, regions, trips, wish_items
+from backend.routers import bookings, collaboration, photos, regions, trips, wish_items
 from backend.schemas import SyncSummaryResponse
 from backend.services.supabase_sync import sync_sqlite_to_supabase
 
@@ -102,6 +102,7 @@ def serve_upload(trip_id: int, filename: str):
     return Response(content=data, media_type=media_type)
 
 
+app.include_router(collaboration.router)
 app.include_router(trips.router)
 app.include_router(wish_items.router)
 app.include_router(bookings.router)

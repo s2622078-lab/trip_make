@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import sys
 from datetime import date, timedelta
@@ -19,7 +20,12 @@ from frontend.api_client import (  # noqa: E402
     ApiClientError,
     extract_share_id_from_input,
 )
-from frontend.tabs.home import render_home_page  # noqa: E402
+from frontend.tabs.dialogs import open_photo_preview_dialog  # noqa: E402
+from frontend.tabs.home import (  # noqa: E402
+    _photo_data_uri,
+    render_home_header,
+    render_home_page,
+)
 from frontend.tabs.plan import render_plan_page  # noqa: E402
 from frontend.tabs.summary import format_trip_archive_label, render_summary_page  # noqa: E402
 from frontend.tabs.wishlist import render_wishlist_tab  # noqa: E402
@@ -28,6 +34,8 @@ PAGE_HOME = "home"
 PAGE_PLAN = "plan"
 PAGE_WISHLIST = "wishlist"
 PAGE_SUMMARY = "summary"
+HOME_ICON_PATH = Path(__file__).resolve().parent / "assets" / "home_icon.png"
+VALID_PAGES = {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
 
 st.set_page_config(
     page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
@@ -58,10 +66,64 @@ st.markdown(
 )
 
 
+def _load_home_icon_data_uri() -> str:
+    """Return a base64 data URI for the sidebar home icon if present."""
+    if not HOME_ICON_PATH.is_file():
+        return ""
+    encoded = base64.b64encode(HOME_ICON_PATH.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _render_sidebar_home_button() -> None:
+    """Render the clickable home icon button at the top of the sidebar."""
+    icon_uri = _load_home_icon_data_uri()
+    bg_rule = (
+        f'background-image: url("{icon_uri}") !important;'
+        "background-repeat: no-repeat !important;"
+        "background-position: center !important;"
+        "background-size: 24px 24px !important;"
+        if icon_uri
+        else ""
+    )
+    st.markdown(
+        f"""
+        <style>
+          .st-key-sidebar_home_btn button {{
+            width: 42px !important;
+            height: 42px !important;
+            min-height: 42px !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 10px !important;
+            background-color: transparent !important;
+            box-shadow: none !important;
+            {bg_rule}
+            transition: background-color 0.14s ease, transform 0.12s ease;
+          }}
+          .st-key-sidebar_home_btn button:hover {{
+            background-color: rgba(15, 23, 42, 0.08) !important;
+            transform: translateY(-1px);
+          }}
+          .st-key-sidebar_home_btn button:focus-visible {{
+            outline: 2px solid #94A3B8 !important;
+            outline-offset: 2px;
+          }}
+          .st-key-sidebar_home_btn button p {{
+            display: none !important;
+          }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("", key="sidebar_home_btn", help="ホームへ戻る"):
+        st.session_state["home_show_trip_edit"] = False
+        _navigate_to(PAGE_HOME, clear_summary_trip=True)
+
+
 def _register_known_share_id(share_id: str | None) -> None:
     if not share_id:
         return
-    clean = share_id.strip()
+    clean = share_id.strip().upper()
     if not clean:
         return
     known: list[str] = list(st.session_state.get("known_share_ids", []))
@@ -70,25 +132,30 @@ def _register_known_share_id(share_id: str | None) -> None:
         st.session_state["known_share_ids"] = known
 
 
-def _forget_known_share_id(share_id: str | None) -> None:
-    if not share_id:
-        return
-    known = [s for s in st.session_state.get("known_share_ids", []) if s != share_id]
-    st.session_state["known_share_ids"] = known
-
-
 def _sync_query_params(
     trip_map: dict[int, dict[str, Any]] | None = None,
-    is_cloud_mode: bool = False,
+    is_cloud_mode: bool | None = None,
 ) -> None:
+    if trip_map is None:
+        trip_map = st.session_state.get("_active_trip_map")
+    if is_cloud_mode is None:
+        is_cloud_mode = bool(st.session_state.get("_is_cloud_mode"))
+
     page = st.session_state.get("current_page", PAGE_HOME)
     st.query_params["page"] = page
+    st.session_state["_last_synced_qp_page"] = page
 
     trip_id = st.session_state.get("selected_trip_id")
     if trip_id is not None:
         st.query_params["trip"] = str(trip_id)
-        if trip_map and trip_id in trip_map and trip_map[trip_id].get("share_id"):
-            st.query_params["share"] = trip_map[trip_id]["share_id"]
+        if trip_map and trip_id in trip_map:
+            code = (
+                trip_map[trip_id].get("share_code")
+                or trip_map[trip_id].get("share_id")
+                or ""
+            ).strip()
+            if code:
+                st.query_params["share"] = code
     else:
         st.query_params.pop("trip", None)
         st.query_params.pop("share", None)
@@ -105,6 +172,21 @@ def _sync_query_params(
             st.query_params["shares"] = ",".join(known)
         else:
             st.query_params.pop("shares", None)
+
+
+def _pull_browser_history_changes() -> None:
+    """ブラウザの戻る(←)・進む(→)でURLが変わったときに画面状態を同期する."""
+    qp_page = st.query_params.get("page")
+    last_qp = st.session_state.get("_last_synced_qp_page")
+
+    if "current_page" not in st.session_state:
+        initial = qp_page if qp_page in VALID_PAGES else PAGE_HOME
+        st.session_state["current_page"] = initial
+        st.session_state["_last_synced_qp_page"] = qp_page
+    elif qp_page != last_qp:
+        target = qp_page if qp_page in VALID_PAGES else PAGE_HOME
+        st.session_state["current_page"] = target
+        st.session_state["_last_synced_qp_page"] = qp_page
 
 
 def _navigate_to(
@@ -124,10 +206,7 @@ def _navigate_to(
         st.session_state.pop("summary_editing_trip_id", None)
     elif summary_trip_id is not None:
         st.session_state["summary_editing_trip_id"] = summary_trip_id
-    _sync_query_params(
-        st.session_state.get("_active_trip_map"),
-        is_cloud_mode=bool(st.session_state.get("_is_cloud_mode")),
-    )
+    _sync_query_params()
     st.rerun()
 
 
@@ -139,10 +218,31 @@ def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> 
         _navigate_to(PAGE_HOME)
 
 
+def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
+    """旅行データ未作成のまま計画・Wishへ進んだ場合に、デフォルトの旅行データを自動作成する."""
+    today = date.today()
+    created = client.create_trip(
+        {
+            "title": "マイゆる旅",
+            "origin": "",
+            "destination": "",
+            "start_window": (today + timedelta(days=14)).isoformat(),
+            "end_window": (today + timedelta(days=28)).isoformat(),
+            "nights": 2,
+            "must_include_date": None,
+            "budget": 50000,
+        }
+    )
+    _register_known_share_id(created.get("share_code") or created.get("share_id"))
+    st.session_state["selected_trip_id"] = created["id"]
+    _sync_query_params({created["id"]: created})
+    return created
+
+
 def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
     today = date.today()
     with st.form(f"{key_prefix}_trip_form"):
-        title = st.text_input("旅行タイトル*", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
+        title = st.text_input("旅行タイトル（未記入でもOK）", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
         c1, c2 = st.columns(2)
         origin = c1.text_input("出発地", placeholder="例: 東京")
         destination = c2.text_input("目的地", placeholder="例: 京都")
@@ -157,22 +257,26 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
 
         use_must = st.checkbox("絶対にいたい日を指定する（ライブやイベント日など）", value=False)
         must_date = st.date_input("絶対にいたい日", value=today + timedelta(days=18))
+        members_raw = st.text_input(
+            "一緒に参加するメンバー（カンマ区切り・任意）",
+            placeholder="例: たろう, はなこ",
+        )
 
         submitted = st.form_submit_button("この条件で旅行を作成する", type="primary", use_container_width=True)
         if submitted:
-            if not title.strip():
-                st.error("旅行タイトルを入力してください。")
-                return
             if end_w < start_w:
                 st.error("終了日は開始日以降にしてください。")
                 return
             if use_must and not (start_w <= must_date <= end_w):
                 st.error("絶対にいたい日は出発可能期間内に設定してください。")
                 return
+            auto_title = title.strip() or (
+                f"{destination.strip()}ゆる旅" if destination.strip() else "マイゆる旅"
+            )
             try:
                 created = client.create_trip(
                     {
-                        "title": title.strip(),
+                        "title": auto_title,
                         "origin": origin.strip(),
                         "destination": destination.strip(),
                         "start_window": start_w.isoformat(),
@@ -182,61 +286,44 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
                         "budget": int(budget),
                     }
                 )
-                _register_known_share_id(created.get("share_id"))
-                st.session_state["selected_trip_id"] = created["id"]
-                _sync_query_params(
-                    {created["id"]: created},
-                    is_cloud_mode=bool(st.session_state.get("_is_cloud_mode")),
+                member_names = list(
+                    dict.fromkeys(
+                        part.strip()
+                        for part in members_raw.replace("、", ",").replace("，", ",").split(",")
+                        if part.strip()
+                    )
                 )
+                for m_name in member_names:
+                    if m_name == "自分":
+                        continue
+                    try:
+                        client.add_member(
+                            created["id"],
+                            m_name,
+                            role="メンバー",
+                        )
+                    except ApiClientError:
+                        pass
+                _register_known_share_id(
+                    created.get("share_code") or created.get("share_id")
+                )
+                st.session_state.setdefault("current_member_name", "自分")
+                st.session_state["selected_trip_id"] = created["id"]
+                _sync_query_params({created["id"]: created})
                 st.success("旅行を作成しました！")
                 st.rerun()
             except ApiClientError as exc:
                 st.error(str(exc))
 
 
-def _render_join_by_share_id_box(client: ApiClient, key_prefix: str = "home") -> None:
-    """Render an input box to open and unlock a trip by its Share ID or shared URL."""
-    with st.container(border=True):
-        st.markdown("**計画IDで共有された旅行を開く**")
-        st.caption(
-            "共有された計画ID（または共有URL）を入力すると、同じ旅行計画を複数人で閲覧・共同編集できます。"
-        )
-        c_in, c_btn = st.columns([3.2, 1.2])
-        raw_code = c_in.text_input(
-            "計画IDまたは共有URL",
-            placeholder="例: k9Qx2mP4vL または https://.../?share=k9Qx2mP4vL",
-            key=f"{key_prefix}_join_share_input",
-            label_visibility="collapsed",
-        )
-        if c_btn.button(
-            "共有計画を開く",
-            key=f"{key_prefix}_join_share_btn",
-            use_container_width=True,
-        ):
-            code = extract_share_id_from_input(raw_code)
-            if not code:
-                st.warning("計画IDを入力してください。")
-            else:
-                try:
-                    found = client.get_trip_by_share_id(code)
-                    _register_known_share_id(found["share_id"])
-                    st.session_state["selected_trip_id"] = found["id"]
-                    _sync_query_params(
-                        {found["id"]: found},
-                        is_cloud_mode=bool(st.session_state.get("_is_cloud_mode")),
-                    )
-                    st.toast(f"「{found['title']}」を開きました。")
-                    st.rerun()
-                except ApiClientError as exc:
-                    st.error(str(exc))
+def _get_trip_members_safe(client: ApiClient, trip_id: int) -> list[dict[str, Any]]:
+    try:
+        return client.list_members(trip_id)
+    except ApiClientError:
+        return []
 
 
-def _render_trip_hero(
-    trip: dict[str, Any],
-    *,
-    app_public_url: str = "",
-    is_cloud_mode: bool = False,
-) -> None:
+def _render_trip_hero(trip: dict[str, Any], members: list[dict[str, Any]] | None = None) -> None:
     route_txt = f"{trip['origin'] or '出発地未定'} → {trip['destination'] or '目的地未定'}"
     if trip["confirmed_start_date"]:
         c_start = date.fromisoformat(trip["confirmed_start_date"])
@@ -257,73 +344,34 @@ def _render_trip_hero(
         f"border-radius:999px;font-size:13px;font-weight:600;margin-left:10px;"
         f"vertical-align:middle;'>{html.escape(status)}</span>"
     )
-    share_id = trip.get("share_id") or ""
-    share_meta = f"　|　計画ID: {html.escape(share_id)}" if share_id else ""
+    members_txt = ""
+    if members:
+        names = "・".join(m["name"] for m in members)
+        members_txt = f" | メンバー: {html.escape(names)}（{len(members)}名）"
+    share_code = (trip.get("share_code") or trip.get("share_id") or "").strip()
+    share_txt = f" | 参加コード: {html.escape(share_code)}" if share_code else ""
 
     st.markdown(
         f"""
         <div class="trip-hero">
           <h2>{html.escape(trip['title'])}{badge_html}</h2>
           <div class="trip-meta">
-            {html.escape(route_txt)}　|　{html.escape(date_txt)}　|　総予算: ¥{trip['budget']:,}{share_meta}
+            {html.escape(route_txt)} | {html.escape(date_txt)} | 総予算: ¥{trip['budget']:,}{members_txt}{share_txt}
           </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    if share_id:
-        with st.expander(f"この計画を共有・同期する（計画ID: {share_id}）", expanded=False):
-            sc1, sc2 = st.columns([2.2, 2.8])
-            with sc1:
-                st.caption("計画ID（コピーして共有）")
-                st.code(share_id, language=None)
-            with sc2:
-                share_link = (
-                    f"{app_public_url}/?share={share_id}"
-                    if app_public_url
-                    else f"?share={share_id}"
-                )
-                st.caption("共有URLパラメータ（アプリのURL末尾に付与しても共有可能）")
-                st.code(share_link, language=None)
-
-            act1, act2 = st.columns([1.5, 1.5])
-            if act1.button(
-                "最新の編集内容を再読み込み",
-                key=f"reload_shared_trip_{trip['id']}",
-                use_container_width=True,
-            ):
-                st.rerun()
-            if is_cloud_mode and act2.button(
-                "この端末の一覧から外す（データは削除しない）",
-                key=f"forget_shared_trip_{trip['id']}",
-                use_container_width=True,
-            ):
-                _forget_known_share_id(share_id)
-                st.session_state.pop("selected_trip_id", None)
-                _sync_query_params(None, is_cloud_mode=True)
-                st.rerun()
-
-
-def _render_empty_subpage(client: ApiClient, key_prefix: str) -> None:
-    _render_back_home_bar("旅行データを作成してください", key_suffix=key_prefix)
-    st.info("まだ旅行データはありません（モックデータなし）。最初の旅行を作成するか、計画IDを入力して共有計画を開きましょう。")
-    _render_join_by_share_id_box(client, key_prefix=f"{key_prefix}_join")
-    _render_create_trip_form(client, key_prefix)
-
 
 def main() -> None:
     client = ApiClient()
-    if "current_page" not in st.session_state:
-        qp_page = st.query_params.get("page")
-        st.session_state["current_page"] = (
-            qp_page
-            if qp_page in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
-            else PAGE_HOME
-        )
+    _pull_browser_history_changes()
+
     st.session_state.setdefault("plan_section", "bookings")
     st.session_state.setdefault("booking_category", "transport")
-    if st.session_state["current_page"] not in {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}:
+    st.session_state.setdefault("current_member_name", "自分")
+    if st.session_state["current_page"] not in VALID_PAGES:
         st.session_state["current_page"] = PAGE_HOME
 
     healthy = client.health()
@@ -333,33 +381,32 @@ def main() -> None:
 
     info = client.storage_info()
     is_cloud_mode = info.get("storage_mode") == "supabase"
-    app_public_url = info.get("app_public_url") or ""
     st.session_state["_is_cloud_mode"] = is_cloud_mode
 
-    # Initialize known_share_ids from URL query parameters (?shares=... and ?share=...)
     if "known_share_ids" not in st.session_state:
         initial_ids: list[str] = []
         qp_shares = st.query_params.get("shares", "")
         for code in qp_shares.split(","):
-            if code.strip() and code.strip() not in initial_ids:
-                initial_ids.append(code.strip())
+            clean = code.strip().upper()
+            if clean and clean not in initial_ids:
+                initial_ids.append(clean)
         st.session_state["known_share_ids"] = initial_ids
 
-    # Resolve incoming shared URL (?share=<share_id> or non-numeric ?trip=<share_id>)
     incoming_share = st.query_params.get("share", "").strip()
-    qp_trip_raw = st.query_params.get("trip", "").strip()
+    qp_trip_raw = (st.query_params.get("trip") or "").strip()
     if not incoming_share and qp_trip_raw and not qp_trip_raw.isdigit():
         incoming_share = qp_trip_raw
 
-    resolved_incoming_trip: dict[str, Any] | None = None
     if incoming_share and st.session_state.get("_last_handled_share") != incoming_share:
         try:
-            resolved_incoming_trip = client.get_trip_by_share_id(incoming_share)
-            _register_known_share_id(resolved_incoming_trip["share_id"])
-            st.session_state["selected_trip_id"] = resolved_incoming_trip["id"]
+            resolved = client.get_trip_by_share_id(incoming_share)
+            _register_known_share_id(
+                resolved.get("share_code") or resolved.get("share_id")
+            )
+            st.session_state["selected_trip_id"] = resolved["id"]
             st.session_state["_last_handled_share"] = incoming_share
         except ApiClientError as exc:
-            st.warning(f"共有された計画ID「{incoming_share}」を開けませんでした: {exc}")
+            st.warning(f"共有コード「{incoming_share}」を開けませんでした: {exc}")
             st.session_state["_last_handled_share"] = incoming_share
 
     try:
@@ -371,7 +418,7 @@ def main() -> None:
         else:
             trips = client.list_trips()
             for t in trips:
-                _register_known_share_id(t.get("share_id"))
+                _register_known_share_id(t.get("share_code") or t.get("share_id"))
     except ApiClientError as exc:
         st.error(str(exc))
         st.stop()
@@ -382,22 +429,20 @@ def main() -> None:
     if "selected_trip_id" not in st.session_state:
         if qp_trip_raw and qp_trip_raw.isdigit() and int(qp_trip_raw) in trip_map:
             st.session_state["selected_trip_id"] = int(qp_trip_raw)
-    if "summary_editing_trip_id" not in st.session_state:
-        qp_sum = st.query_params.get("summary_trip")
-        if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
-            st.session_state["summary_editing_trip_id"] = int(qp_sum)
+
+    qp_sum = st.query_params.get("summary_trip")
+    if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
+        st.session_state["summary_editing_trip_id"] = int(qp_sum)
 
     current_id = st.session_state.get("selected_trip_id")
     selected_id: int | None = current_id if current_id in trip_map else None
     if selected_id is None and "trip" in st.query_params:
         st.query_params.pop("trip", None)
 
-    if resolved_incoming_trip is not None and selected_id is not None:
-        _sync_query_params(trip_map, is_cloud_mode=is_cloud_mode)
-
     with st.sidebar:
+        _render_sidebar_home_button()
         if is_cloud_mode:
-            st.caption("保存先: Supabaseクラウド同期（計画ID共有対応）")
+            st.caption("保存先: Supabaseクラウド同期")
             if info.get("has_local_sqlite"):
                 with st.expander("ローカルSQLiteをSupabaseへ同期", expanded=False):
                     st.caption(
@@ -425,6 +470,37 @@ def main() -> None:
 
         with st.expander("新しい旅行を設定", expanded=False):
             _render_create_trip_form(client, "sidebar")
+
+        with st.expander("参加コードで参加", expanded=False):
+            with st.form("sidebar_join_trip_form", clear_on_submit=True):
+                j_code = st.text_input(
+                    "参加コード",
+                    placeholder="例: A7K9M2X4",
+                    key="sidebar_join_code",
+                )
+                j_name = st.text_input(
+                    "あなたの名前",
+                    placeholder="例: はなこ",
+                    key="sidebar_join_name",
+                )
+                if st.form_submit_button("計画に参加する", type="primary", use_container_width=True):
+                    clean_code = extract_share_id_from_input(j_code)
+                    if not clean_code or not j_name.strip():
+                        st.error("参加コードと名前を入力してください。")
+                    else:
+                        try:
+                            joined = client.join_trip(clean_code, j_name.strip())
+                            _register_known_share_id(
+                                joined["trip"].get("share_code")
+                                or joined["trip"].get("share_id")
+                            )
+                            st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state["selected_trip_id"] = joined["trip"]["id"]
+                            st.query_params.pop("invite", None)
+                            st.toast(f"「{joined['trip']['title']}」に参加しました。")
+                            _navigate_to(PAGE_PLAN)
+                        except ApiClientError as exc:
+                            st.error(str(exc))
 
         st.divider()
         st.markdown("#### これまでの旅行の記録")
@@ -468,6 +544,85 @@ def main() -> None:
                     on_change=_on_sidebar_status_change,
                     args=(tid,),
                 )
+                try:
+                    t_photos = client.list_photos(tid)
+                except ApiClientError:
+                    t_photos = []
+                if t_photos:
+                    with st.expander(f"写真 ({len(t_photos)}枚)", expanded=False):
+                        shown = t_photos[:3]
+                        p_cols = st.columns(len(shown))
+                        thumb_css_parts: list[str] = []
+                        for col, ph in zip(p_cols, shown):
+                            uri = _photo_data_uri(client, ph)
+                            if uri:
+                                pid = ph["id"]
+                                thumb_css_parts.append(
+                                    f"""
+                                    .st-key-sidebar_zoom_photo_{pid} button {{
+                                      width: 48px !important;
+                                      min-width: 48px !important;
+                                      height: 36px !important;
+                                      min-height: 36px !important;
+                                      padding: 0 !important;
+                                      border-radius: 6px !important;
+                                      border: 1px solid #E2E8F0 !important;
+                                      background-image: url("{uri}") !important;
+                                      background-size: cover !important;
+                                      background-position: center !important;
+                                      background-color: transparent !important;
+                                    }}
+                                    .st-key-sidebar_zoom_photo_{pid} button p {{
+                                      display: none !important;
+                                    }}
+                                    """
+                                )
+                                if col.button(" ", key=f"sidebar_zoom_photo_{pid}"):
+                                    open_photo_preview_dialog(client, ph)
+                        if thumb_css_parts:
+                            st.markdown(
+                                f"<style>{''.join(thumb_css_parts)}</style>",
+                                unsafe_allow_html=True,
+                            )
+                        if len(t_photos) > 3:
+                            st.caption(f"ほか {len(t_photos) - 3} 枚")
+
+    invite_code = (st.query_params.get("invite") or "").strip()
+    if invite_code:
+        with st.container(border=True):
+            st.markdown(f"**招待コード `{invite_code}` の旅行に参加しますか？**")
+            with st.form("url_invite_join_form"):
+                ic1, ic2, ic3 = st.columns([2.2, 1.2, 0.8])
+                inv_name = ic1.text_input(
+                    "あなたの名前",
+                    value=st.session_state.get("current_member_name", ""),
+                    placeholder="例: はなこ",
+                    key="url_invite_name",
+                )
+                join_clicked = ic2.form_submit_button(
+                    "この旅行に参加する", type="primary", use_container_width=True
+                )
+                dismiss_clicked = ic3.form_submit_button("閉じる", use_container_width=True)
+                if dismiss_clicked:
+                    st.query_params.pop("invite", None)
+                    st.rerun()
+                if join_clicked:
+                    if not inv_name.strip():
+                        st.error("名前を入力してください。")
+                    else:
+                        try:
+                            joined = client.join_trip(invite_code, inv_name.strip())
+                            _register_known_share_id(
+                                joined["trip"].get("share_code")
+                                or joined["trip"].get("share_id")
+                            )
+                            st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state["selected_trip_id"] = joined["trip"]["id"]
+                            st.query_params.pop("invite", None)
+                            st.toast(f"「{joined['trip']['title']}」に参加しました。")
+                            _navigate_to(PAGE_PLAN)
+                        except ApiClientError as exc:
+                            st.error(str(exc))
 
     trip = trip_map[selected_id] if selected_id is not None else None
     current_page = st.session_state["current_page"]
@@ -476,53 +631,55 @@ def main() -> None:
         editing_id = st.session_state.get("summary_editing_trip_id")
         editing_trip = trip_map.get(editing_id) if editing_id is not None else None
         if editing_trip is not None:
-            _render_trip_hero(
-                editing_trip,
-                app_public_url=app_public_url,
-                is_cloud_mode=is_cloud_mode,
-            )
+            _render_trip_hero(editing_trip, _get_trip_members_safe(client, editing_trip["id"]))
         render_summary_page(client, trips, on_navigate=_navigate_to)
     elif current_page == PAGE_HOME:
+        try:
+            all_visited = client.list_visited_regions()
+        except ApiClientError:
+            all_visited = []
+        render_home_header(trips, all_visited)
         if trip is not None:
-            _render_trip_hero(
-                trip, app_public_url=app_public_url, is_cloud_mode=is_cloud_mode
-            )
-            with st.expander("別の計画ID（共有ID）を開く", expanded=False):
-                _render_join_by_share_id_box(client, key_prefix="home_active")
+            _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         else:
             st.markdown(
                 """
                 <style>
+                  .st-key-home_new_trip_box [data-testid="stExpander"] {
+                    border-radius: 10px;
+                    border: 1px solid #E2E8F0;
+                    background-color: #F8FAFC;
+                  }
                   .st-key-home_new_trip_box [data-testid="stExpander"] summary p {
-                    font-size: 1.5rem !important;
+                    font-size: 1.02rem !important;
                     font-weight: 600 !important;
+                    color: #0F172A !important;
                   }
                 </style>
                 """,
                 unsafe_allow_html=True,
             )
             with st.container(key="home_new_trip_box"):
-                with st.expander("新しい旅行を作る", expanded=True):
+                with st.expander("新しい旅行を作る", expanded=False):
                     _render_create_trip_form(client, "home_new_trip")
-            _render_join_by_share_id_box(client, key_prefix="home_empty")
-        render_home_page(client, trip, trips, on_navigate=_navigate_to)
+        render_home_page(
+            client,
+            trip,
+            trips,
+            on_navigate=_navigate_to,
+            all_visited=all_visited,
+        )
     elif current_page == PAGE_PLAN:
         if trip is None:
-            _render_empty_subpage(client, "plan_onboarding")
-        else:
-            _render_trip_hero(
-                trip, app_public_url=app_public_url, is_cloud_mode=is_cloud_mode
-            )
-            render_plan_page(client, trip, on_navigate=_navigate_to)
+            trip = _ensure_default_trip(client)
+        _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
+        render_plan_page(client, trip, on_navigate=_navigate_to)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
-            _render_empty_subpage(client, "wish_onboarding")
-        else:
-            _render_trip_hero(
-                trip, app_public_url=app_public_url, is_cloud_mode=is_cloud_mode
-            )
-            _render_back_home_bar("Wish", key_suffix="wishlist")
-            render_wishlist_tab(client, trip, on_navigate=_navigate_to)
+            trip = _ensure_default_trip(client)
+        _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
+        _render_back_home_bar("Wish", key_suffix="wishlist")
+        render_wishlist_tab(client, trip, on_navigate=_navigate_to)
 
 
 if __name__ == "__main__":

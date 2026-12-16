@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import re
 import uuid
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from backend.config import SupabaseSettings, generate_share_id, get_supabase_settings
+from backend.config import SupabaseSettings, generate_share_code, get_supabase_settings
 from backend.db import db_session, get_uploads_dir, init_db
 
 SAFE_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
@@ -18,6 +17,14 @@ SAFE_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 
 class StorageRepositoryError(RuntimeError):
     """Raised when an upstream storage operation (e.g. Supabase REST/Storage) fails."""
+
+
+def _normalize_trip_row(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    code = (d.get("share_code") or d.get("share_id") or "").strip()
+    d["share_code"] = code
+    d["share_id"] = (d.get("share_id") or code).strip()
+    return d
 
 
 def _sort_wish_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -66,53 +73,94 @@ class SqliteRepository:
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         with db_session() as conn:
             if share_ids is not None:
-                clean = [s.strip() for s in share_ids if s and s.strip()]
+                clean = [s.strip().upper() for s in share_ids if s and s.strip()]
                 if not clean:
                     return []
                 placeholders = ",".join("?" for _ in clean)
                 rows = conn.execute(
-                    f"SELECT * FROM trips WHERE share_id IN ({placeholders}) ORDER BY created_at DESC, id DESC",
-                    tuple(clean),
+                    f"""
+                    SELECT * FROM trips
+                    WHERE UPPER(COALESCE(share_code, '')) IN ({placeholders})
+                       OR UPPER(COALESCE(share_id, '')) IN ({placeholders})
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    tuple(clean) + tuple(clean),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM trips ORDER BY created_at DESC, id DESC"
                 ).fetchall()
-            return [dict(r) for r in rows]
+            return [_normalize_trip_row(dict(r)) for r in rows]
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         with db_session() as conn:
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return dict(row) if row else None
+            return _normalize_trip_row(dict(row)) if row else None
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
         if not clean:
             return None
+        upper = clean.upper()
         with db_session() as conn:
             row = conn.execute(
-                "SELECT * FROM trips WHERE share_id = ?", (clean,)
+                """
+                SELECT * FROM trips
+                WHERE UPPER(COALESCE(share_code, '')) = ?
+                   OR UPPER(COALESCE(share_id, '')) = ?
+                LIMIT 1
+                """,
+                (upper, upper),
             ).fetchone()
-            return dict(row) if row else None
+            return _normalize_trip_row(dict(row)) if row else None
+
+    def ensure_share_code(self, trip_id: int) -> str:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT id, share_code, share_id FROM trips WHERE id = ?", (trip_id,)
+            ).fetchone()
+            if not row:
+                return ""
+            code = (row["share_code"] or row["share_id"] or "").strip()
+            if code:
+                if row["share_code"] != code or row["share_id"] != code:
+                    conn.execute(
+                        "UPDATE trips SET share_code = ?, share_id = ? WHERE id = ?",
+                        (code, code, trip_id),
+                    )
+                return code
+            while True:
+                cand = generate_share_code()
+                if not conn.execute(
+                    "SELECT 1 FROM trips WHERE share_code = ? OR share_id = ?",
+                    (cand, cand),
+                ).fetchone():
+                    conn.execute(
+                        "UPDATE trips SET share_code = ?, share_id = ? WHERE id = ?",
+                        (cand, cand, trip_id),
+                    )
+                    return cand
 
     def create_trip(self, data: dict[str, Any]) -> dict[str, Any]:
         with db_session() as conn:
-            share_id = (data.get("share_id") or "").strip()
-            while not share_id or conn.execute(
-                "SELECT 1 FROM trips WHERE share_id = ?", (share_id,)
+            code = (data.get("share_code") or data.get("share_id") or "").strip().upper()
+            while not code or conn.execute(
+                "SELECT 1 FROM trips WHERE UPPER(COALESCE(share_code, '')) = ? OR UPPER(COALESCE(share_id, '')) = ?",
+                (code, code),
             ).fetchone():
-                share_id = generate_share_id()
+                code = generate_share_code()
 
             cur = conn.execute(
                 """
                 INSERT INTO trips (
-                    share_id, title, origin, destination, start_window, end_window,
+                    share_id, share_code, title, origin, destination, start_window, end_window,
                     nights, must_include_date, confirmed_start_date, budget, status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    share_id,
+                    code,
+                    code,
                     data["title"],
                     data["origin"],
                     data["destination"],
@@ -125,10 +173,15 @@ class SqliteRepository:
                     data.get("status", "計画中"),
                 ),
             )
+            trip_id = cur.lastrowid
+            conn.execute(
+                "INSERT OR IGNORE INTO trip_members (trip_id, name, role) VALUES (?, '自分', '幹事')",
+                (trip_id,),
+            )
             row = conn.execute(
-                "SELECT * FROM trips WHERE id = ?", (cur.lastrowid,)
+                "SELECT * FROM trips WHERE id = ?", (trip_id,)
             ).fetchone()
-            return dict(row)
+            return _normalize_trip_row(dict(row))
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
         with db_session() as conn:
@@ -154,7 +207,7 @@ class SqliteRepository:
                 ),
             )
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return dict(row)
+            return _normalize_trip_row(dict(row))
 
     def delete_trip(self, trip_id: int) -> None:
         with db_session() as conn:
@@ -505,6 +558,107 @@ class SqliteRepository:
         with db_session() as conn:
             conn.execute("DELETE FROM visited_regions WHERE id = ?", (region_id,))
 
+    # --- Collaboration: Members & Comments ---
+    def list_members(self, trip_id: int) -> list[dict[str, Any]]:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id ASC",
+                (trip_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_member(self, trip_id: int, member_id: int) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ? AND trip_id = ?",
+                (member_id, trip_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_member_by_name(self, trip_id: int, name: str) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE trip_id = ? AND name = ?",
+                (trip_id, name),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def add_member(
+        self,
+        trip_id: int,
+        name: str,
+        role: str = "メンバー",
+        *,
+        ignore_existing: bool = False,
+    ) -> dict[str, Any]:
+        with db_session() as conn:
+            if ignore_existing:
+                conn.execute(
+                    "INSERT OR IGNORE INTO trip_members (trip_id, name, role) VALUES (?, ?, ?)",
+                    (trip_id, name, role),
+                )
+                row = conn.execute(
+                    "SELECT * FROM trip_members WHERE trip_id = ? AND name = ?",
+                    (trip_id, name),
+                ).fetchone()
+                return dict(row)
+            cur = conn.execute(
+                "INSERT INTO trip_members (trip_id, name, role) VALUES (?, ?, ?)",
+                (trip_id, name, role),
+            )
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return dict(row)
+
+    def update_member(self, member_id: int, name: str, role: str) -> dict[str, Any]:
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE trip_members SET name = ?, role = ? WHERE id = ?",
+                (name, role, member_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (member_id,)
+            ).fetchone()
+            return dict(row)
+
+    def delete_member(self, member_id: int) -> None:
+        with db_session() as conn:
+            conn.execute("DELETE FROM trip_members WHERE id = ?", (member_id,))
+
+    def list_comments(self, trip_id: int) -> list[dict[str, Any]]:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM trip_comments WHERE trip_id = ? ORDER BY id ASC",
+                (trip_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_comment(self, trip_id: int, comment_id: int) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM trip_comments WHERE id = ? AND trip_id = ?",
+                (comment_id, trip_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def add_comment(
+        self, trip_id: int, author_name: str, body: str
+    ) -> dict[str, Any]:
+        with db_session() as conn:
+            cur = conn.execute(
+                "INSERT INTO trip_comments (trip_id, author_name, body) VALUES (?, ?, ?)",
+                (trip_id, author_name, body),
+            )
+            row = conn.execute(
+                "SELECT * FROM trip_comments WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return dict(row)
+
+    def delete_comment(self, comment_id: int) -> None:
+        with db_session() as conn:
+            conn.execute("DELETE FROM trip_comments WHERE id = ?", (comment_id,))
+
 
 class SupabaseRepository:
     """Supabase PostgreSQL (PostgREST) + Supabase Storage implementation."""
@@ -568,36 +722,61 @@ class SupabaseRepository:
         params: dict[str, str] = {"order": "created_at.desc,id.desc"}
         if share_ids is not None:
             clean = [
-                s.strip()
+                s.strip().upper()
                 for s in share_ids
                 if s and SAFE_SHARE_ID_RE.match(s.strip())
             ]
             if not clean:
                 return []
             quoted = ",".join(f'"{s}"' for s in clean)
-            params["share_id"] = f"in.({quoted})"
-        return self._rest("GET", "trips", params=params) or []
+            params["share_code"] = f"in.({quoted})"
+        rows = self._rest("GET", "trips", params=params) or []
+        return [_normalize_trip_row(r) for r in rows]
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         rows = self._rest("GET", "trips", params={"id": f"eq.{trip_id}", "limit": "1"})
-        return rows[0] if rows else None
+        return _normalize_trip_row(rows[0]) if rows else None
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
         if not SAFE_SHARE_ID_RE.match(clean):
             return None
+        upper = clean.upper()
         rows = self._rest(
-            "GET", "trips", params={"share_id": f"eq.{clean}", "limit": "1"}
+            "GET", "trips", params={"share_code": f"eq.{upper}", "limit": "1"}
         )
-        return rows[0] if rows else None
+        if not rows:
+            rows = self._rest(
+                "GET", "trips", params={"share_id": f"eq.{clean}", "limit": "1"}
+            )
+        return _normalize_trip_row(rows[0]) if rows else None
+
+    def ensure_share_code(self, trip_id: int) -> str:
+        trip = self.get_trip(trip_id)
+        if not trip:
+            return ""
+        code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if code:
+            return code
+        while True:
+            cand = generate_share_code()
+            if self.get_trip_by_share_id(cand) is None:
+                self._rest(
+                    "PATCH",
+                    "trips",
+                    params={"id": f"eq.{trip_id}"},
+                    json_body={"share_code": cand, "share_id": cand},
+                )
+                return cand
 
     def create_trip(self, data: dict[str, Any]) -> dict[str, Any]:
-        share_id = (data.get("share_id") or "").strip()
-        while not share_id or self.get_trip_by_share_id(share_id) is not None:
-            share_id = generate_share_id()
+        code = (data.get("share_code") or data.get("share_id") or "").strip().upper()
+        while not code or self.get_trip_by_share_id(code) is not None:
+            code = generate_share_code()
 
         payload = {
-            "share_id": share_id,
+            "share_id": code,
+            "share_code": code,
             "title": data["title"],
             "origin": data["origin"],
             "destination": data["destination"],
@@ -612,7 +791,9 @@ class SupabaseRepository:
         rows = self._rest(
             "POST", "trips", json_body=payload, prefer="return=representation"
         )
-        return rows[0]
+        created = _normalize_trip_row(rows[0])
+        self.add_member(created["id"], "自分", "幹事", ignore_existing=True)
+        return created
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
         payload = {
@@ -634,7 +815,7 @@ class SupabaseRepository:
             json_body=payload,
             prefer="return=representation",
         )
-        return rows[0]
+        return _normalize_trip_row(rows[0])
 
     def delete_trip(self, trip_id: int) -> None:
         photos = self.list_photos(trip_id)
@@ -940,6 +1121,117 @@ class SupabaseRepository:
 
     def delete_visited_region(self, region_id: int) -> None:
         self._rest("DELETE", "visited_regions", params={"id": f"eq.{region_id}"})
+
+    # --- Collaboration: Members & Comments ---
+    def list_members(self, trip_id: int) -> list[dict[str, Any]]:
+        rows = (
+            self._rest(
+                "GET",
+                "trip_members",
+                params={"trip_id": f"eq.{trip_id}", "order": "id.asc"},
+            )
+            or []
+        )
+        return sorted(rows, key=lambda r: int(r["id"]))
+
+    def get_member(self, trip_id: int, member_id: int) -> dict[str, Any] | None:
+        rows = self._rest(
+            "GET",
+            "trip_members",
+            params={
+                "id": f"eq.{member_id}",
+                "trip_id": f"eq.{trip_id}",
+                "limit": "1",
+            },
+        )
+        return rows[0] if rows else None
+
+    def get_member_by_name(self, trip_id: int, name: str) -> dict[str, Any] | None:
+        rows = self._rest(
+            "GET",
+            "trip_members",
+            params={
+                "trip_id": f"eq.{trip_id}",
+                "name": f"eq.{name}",
+                "limit": "1",
+            },
+        )
+        return rows[0] if rows else None
+
+    def add_member(
+        self,
+        trip_id: int,
+        name: str,
+        role: str = "メンバー",
+        *,
+        ignore_existing: bool = False,
+    ) -> dict[str, Any]:
+        existing = self.get_member_by_name(trip_id, name)
+        if existing:
+            if ignore_existing:
+                return existing
+            raise ValueError("duplicate_member")
+        rows = self._rest(
+            "POST",
+            "trip_members",
+            json_body={"trip_id": trip_id, "name": name, "role": role},
+            prefer="return=representation",
+        )
+        return rows[0]
+
+    def update_member(self, member_id: int, name: str, role: str) -> dict[str, Any]:
+        rows = self._rest(
+            "PATCH",
+            "trip_members",
+            params={"id": f"eq.{member_id}"},
+            json_body={"name": name, "role": role},
+            prefer="return=representation",
+        )
+        return rows[0]
+
+    def delete_member(self, member_id: int) -> None:
+        self._rest("DELETE", "trip_members", params={"id": f"eq.{member_id}"})
+
+    def list_comments(self, trip_id: int) -> list[dict[str, Any]]:
+        rows = (
+            self._rest(
+                "GET",
+                "trip_comments",
+                params={"trip_id": f"eq.{trip_id}", "order": "id.asc"},
+            )
+            or []
+        )
+        return sorted(rows, key=lambda r: int(r["id"]))
+
+    def get_comment(self, trip_id: int, comment_id: int) -> dict[str, Any] | None:
+        rows = self._rest(
+            "GET",
+            "trip_comments",
+            params={
+                "id": f"eq.{comment_id}",
+                "trip_id": f"eq.{trip_id}",
+                "limit": "1",
+            },
+        )
+        return rows[0] if rows else None
+
+    def add_comment(
+        self, trip_id: int, author_name: str, body: str
+    ) -> dict[str, Any]:
+        rows = self._rest(
+            "POST",
+            "trip_comments",
+            json_body={
+                "trip_id": trip_id,
+                "author_name": author_name,
+                "body": body,
+            },
+            prefer="return=representation",
+        )
+        return rows[0]
+
+    def delete_comment(self, comment_id: int) -> None:
+        self._rest("DELETE", "trip_comments", params={"id": f"eq.{comment_id}"})
 
 
 def get_repository() -> SqliteRepository | SupabaseRepository:

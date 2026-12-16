@@ -14,12 +14,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
     load_dotenv(PROJECT_ROOT / ".env", override=False)
 
-SHARE_ID_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+SHARE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
-def generate_share_id(length: int = 10) -> str:
-    """Generate an unguessable, URL-safe, human-readable Share ID for a trip."""
-    return "".join(secrets.choice(SHARE_ID_ALPHABET) for _ in range(length))
+def generate_share_code(length: int = 8) -> str:
+    """Generate an uppercase alphanumeric invite/share code without ambiguous characters."""
+    return "".join(secrets.choice(SHARE_CODE_ALPHABET) for _ in range(length))
+
+
+def generate_share_id(length: int = 8) -> str:
+    """Alias for generate_share_code so share_code and share_id use a unified format."""
+    return generate_share_code(length=length)
 
 
 def _read_setting(key: str, default: str = "") -> str:
@@ -28,10 +33,7 @@ def _read_setting(key: str, default: str = "") -> str:
     if env_val is not None and env_val.strip():
         return env_val.strip()
 
-    # Only inspect st.secrets if streamlit is already loaded in a running Streamlit session
     try:
-        import sys
-
         if "streamlit" in sys.modules:
             import streamlit as st
             from streamlit.runtime.scriptrunner import get_script_run_ctx

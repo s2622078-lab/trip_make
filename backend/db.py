@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from backend.config import generate_share_id
+from backend.config import SHARE_CODE_ALPHABET, generate_share_code
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,7 +58,8 @@ def db_session() -> Iterator[sqlite3.Connection]:
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS trips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    share_id TEXT NOT NULL UNIQUE,
+    share_id TEXT UNIQUE,
+    share_code TEXT UNIQUE,
     title TEXT NOT NULL,
     origin TEXT NOT NULL DEFAULT '',
     destination TEXT NOT NULL DEFAULT '',
@@ -133,10 +134,27 @@ CREATE TABLE IF NOT EXISTS visited_regions (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(user_id, region_code, trip_id)
 );
+
+CREATE TABLE IF NOT EXISTS trip_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'メンバー' CHECK(role IN ('幹事', 'メンバー')),
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(trip_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS trip_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
-def _migrate_trips_table(conn: sqlite3.Connection) -> None:
+def _migrate_trips_and_members(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
     if not cols:
         return
@@ -146,23 +164,45 @@ def _migrate_trips_table(conn: sqlite3.Connection) -> None:
         )
     if "share_id" not in cols:
         conn.execute("ALTER TABLE trips ADD COLUMN share_id TEXT")
+    if "share_code" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
 
-    missing = conn.execute(
-        "SELECT id FROM trips WHERE share_id IS NULL OR share_id = ''"
+    rows = conn.execute(
+        "SELECT id, share_id, share_code FROM trips"
     ).fetchall()
-    for row in missing:
-        while True:
-            cand = generate_share_id()
-            exists = conn.execute(
-                "SELECT 1 FROM trips WHERE share_id = ?", (cand,)
-            ).fetchone()
-            if not exists:
-                conn.execute(
-                    "UPDATE trips SET share_id = ? WHERE id = ?", (cand, row["id"])
-                )
-                break
+    for row in rows:
+        sid = (row["share_id"] or "").strip()
+        scode = (row["share_code"] or "").strip()
+        unified = scode or sid.upper()
+        while not unified or conn.execute(
+            "SELECT 1 FROM trips WHERE (share_code = ? OR share_id = ?) AND id != ?",
+            (unified, unified, row["id"]),
+        ).fetchone():
+            unified = generate_share_code()
+        if scode != unified or sid != unified:
+            conn.execute(
+                "UPDATE trips SET share_code = ?, share_id = ? WHERE id = ?",
+                (unified, unified, row["id"]),
+            )
 
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_id ON trips(share_id)")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_code "
+        "ON trips(share_code) WHERE share_code IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_trips_share_id "
+        "ON trips(share_id) WHERE share_id IS NOT NULL"
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO trip_members (trip_id, name, role)
+        SELECT t.id, '自分', '幹事'
+        FROM trips t
+        WHERE NOT EXISTS (
+            SELECT 1 FROM trip_members m WHERE m.trip_id = t.id
+        )
+        """
+    )
 
 
 def init_db() -> None:
@@ -171,4 +211,16 @@ def init_db() -> None:
     get_uploads_dir().mkdir(parents=True, exist_ok=True)
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
-        _migrate_trips_table(conn)
+        _migrate_trips_and_members(conn)
+
+
+__all__ = [
+    "SHARE_CODE_ALPHABET",
+    "db_session",
+    "generate_share_code",
+    "get_connection",
+    "get_data_dir",
+    "get_db_path",
+    "get_uploads_dir",
+    "init_db",
+]

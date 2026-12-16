@@ -13,7 +13,7 @@ def sync_sqlite_to_supabase(
     sqlite_repo: SqliteRepository,
     supabase_repo: SupabaseRepository,
 ) -> dict[str, Any]:
-    """Push local SQLite trips and related entities to Supabase idempotently by share_id."""
+    """Push local SQLite trips, members, comments, items, and photos to Supabase idempotently."""
     local_trips = sqlite_repo.list_trips()
     synced_trips = 0
     synced_wishes = 0
@@ -25,9 +25,9 @@ def sync_sqlite_to_supabase(
     trip_id_map: dict[int, int] = {}
 
     for lt in local_trips:
-        share_id = lt["share_id"]
-        share_ids.append(share_id)
-        remote_trip = supabase_repo.get_trip_by_share_id(share_id)
+        code = lt["share_code"] or lt["share_id"]
+        share_ids.append(code)
+        remote_trip = supabase_repo.get_trip_by_share_id(code)
         if remote_trip is None:
             remote_trip = supabase_repo.create_trip(lt)
             synced_trips += 1
@@ -39,12 +39,29 @@ def sync_sqlite_to_supabase(
         local_tid = lt["id"]
         trip_id_map[local_tid] = remote_tid
 
-        # Date candidates (idempotent upsert by start_date/end_date)
+        # Members
+        for m in sqlite_repo.list_members(local_tid):
+            supabase_repo.add_member(
+                remote_tid, m["name"], m["role"], ignore_existing=True
+            )
+
+        # Comments
+        existing_comments = {
+            (c["author_name"], c["body"])
+            for c in supabase_repo.list_comments(remote_tid)
+        }
+        for c in sqlite_repo.list_comments(local_tid):
+            sig = (c["author_name"], c["body"])
+            if sig not in existing_comments:
+                supabase_repo.add_comment(remote_tid, c["author_name"], c["body"])
+                existing_comments.add(sig)
+
+        # Date candidates
         for cand in sqlite_repo.list_date_candidates(local_tid):
             supabase_repo.upsert_date_candidate(remote_tid, cand)
             synced_candidates += 1
 
-        # Wish items (skip exact name+category+assigned_day duplicates)
+        # Wish items
         existing_wishes = {
             (w["category"], w["name"], w.get("assigned_day"))
             for w in supabase_repo.list_wish_items(remote_tid)
@@ -56,7 +73,7 @@ def sync_sqlite_to_supabase(
                 existing_wishes.add(sig)
                 synced_wishes += 1
 
-        # Bookings (skip exact type+title+date+cost duplicates)
+        # Bookings
         existing_bookings = {
             (b["type"], b["title"], b.get("date"), b["cost"])
             for b in supabase_repo.list_bookings(remote_tid)
@@ -68,7 +85,7 @@ def sync_sqlite_to_supabase(
                 existing_bookings.add(sig)
                 synced_bookings += 1
 
-        # Photos (skip already-synced original_filename + taken_at)
+        # Photos
         existing_photos = {
             (p["original_filename"], p.get("taken_at"))
             for p in supabase_repo.list_photos(remote_tid)

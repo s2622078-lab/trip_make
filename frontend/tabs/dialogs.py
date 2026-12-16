@@ -1,4 +1,4 @@
-"""Shared modal dialogs for confirmations."""
+"""Shared modal dialogs for confirmations and photo previews."""
 
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ def open_delete_trip_dialog(
     ):
         try:
             client.delete_trip(tid)
-            share_code = trip.get("share_id")
+            share_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
             if share_code and "known_share_ids" in st.session_state:
                 remaining = [
-                    s for s in st.session_state["known_share_ids"] if s != share_code
+                    s
+                    for s in st.session_state["known_share_ids"]
+                    if s.upper() != share_code
                 ]
                 st.session_state["known_share_ids"] = remaining
                 if st.session_state.get("_is_cloud_mode"):
@@ -90,3 +92,24 @@ def open_delete_photos_dialog(
         use_container_width=True,
     ):
         st.rerun()
+
+
+@st.dialog("写真プレビュー", width="large")
+def open_photo_preview_dialog(
+    client: ApiClient,
+    photo: dict[str, Any],
+) -> None:
+    """Show an enlarged photo preview inside a modal dialog."""
+    try:
+        img_bytes = client.fetch_photo_bytes(photo["image_url"])
+    except ApiClientError as exc:
+        st.error(str(exc))
+        return
+
+    day_lbl = f"{photo['day_number']}日目" if photo.get("day_number") else "日付未設定"
+    loc_lbl = photo.get("detected_region_name") or "位置情報なし"
+    st.image(
+        img_bytes,
+        caption=f"{photo.get('original_filename', '')}（{day_lbl} | {loc_lbl}）",
+        use_container_width=True,
+    )
