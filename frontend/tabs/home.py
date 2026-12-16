@@ -40,7 +40,7 @@ def render_home_header(
     """Render the top-level 'trip make' page header without emojis."""
     visited_codes = {v["region_code"] for v in all_visited}
     st.markdown(
-        """
+        f"""
         <style>
           .tm-page-header {{
             display: flex;

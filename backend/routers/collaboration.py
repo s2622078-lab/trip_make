@@ -1,4 +1,4 @@
-"""Trip sharing, invite code joining, member management, and group comments."""
+"""Trip sharing, invite code joining, member management, and group comments (SQLite + Supabase)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, HTTPException, status
 
-from backend.db import db_session, generate_share_code
+from backend.repository import get_repository
 from backend.schemas import (
     TripCommentCreate,
     TripCommentResponse,
@@ -21,30 +21,11 @@ from backend.schemas import (
 router = APIRouter(prefix="/api/trips", tags=["collaboration"])
 
 
-def _get_trip_or_404(conn, trip_id: int) -> dict:
-    row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-    if not row:
+def _get_trip_or_404(repo, trip_id: int) -> dict:
+    trip = repo.get_trip(trip_id)
+    if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    d = dict(row)
-    if d.get("share_code") is None:
-        d["share_code"] = ""
-    return d
-
-
-def _ensure_share_code(conn, trip: dict) -> str:
-    code = (trip.get("share_code") or "").strip()
-    if code:
-        return code
-    while True:
-        candidate = generate_share_code()
-        if not conn.execute(
-            "SELECT 1 FROM trips WHERE share_code = ?", (candidate,)
-        ).fetchone():
-            conn.execute(
-                "UPDATE trips SET share_code = ? WHERE id = ?",
-                (candidate, trip["id"]),
-            )
-            return candidate
+    return trip
 
 
 def _build_share_summary_text(
@@ -105,81 +86,47 @@ def join_trip(payload: TripJoinRequest):
     if not code or not member_name:
         raise HTTPException(status_code=422, detail="参加コードと名前を入力してください。")
 
-    with db_session() as conn:
-        trip_row = conn.execute(
-            "SELECT * FROM trips WHERE UPPER(share_code) = ?", (code,)
-        ).fetchone()
-        if not trip_row:
-            raise HTTPException(status_code=404, detail="参加コードが見つかりません。")
+    repo = get_repository()
+    trip = repo.get_trip_by_share_id(code)
+    if not trip:
+        raise HTTPException(status_code=404, detail="参加コードが見つかりません。")
 
-        trip = dict(trip_row)
-        trip_id = trip["id"]
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO trip_members (trip_id, name, role)
-            VALUES (?, ?, ?)
-            """,
-            (trip_id, member_name, payload.role),
-        )
-        mem_row = conn.execute(
-            "SELECT * FROM trip_members WHERE trip_id = ? AND name = ?",
-            (trip_id, member_name),
-        ).fetchone()
-        return {"trip": trip, "member": dict(mem_row)}
+    member = repo.add_member(
+        trip["id"], member_name, payload.role, ignore_existing=True
+    )
+    return {"trip": trip, "member": member}
 
 
 @router.get("/{trip_id}/share", response_model=TripShareInfoResponse)
 def get_trip_share(trip_id: int):
-    with db_session() as conn:
-        trip = _get_trip_or_404(conn, trip_id)
-        share_code = _ensure_share_code(conn, trip)
-        members = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id ASC",
-                (trip_id,),
-            ).fetchall()
-        ]
-        wish_items = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM wish_items WHERE trip_id = ? ORDER BY id ASC",
-                (trip_id,),
-            ).fetchall()
-        ]
-        bookings = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM bookings WHERE trip_id = ? ORDER BY id ASC",
-                (trip_id,),
-            ).fetchall()
-        ]
-        summary_text = _build_share_summary_text(
-            trip=trip,
-            share_code=share_code,
-            members=members,
-            wish_items=wish_items,
-            bookings=bookings,
-        )
-        return TripShareInfoResponse(
-            trip_id=trip_id,
-            title=trip["title"],
-            share_code=share_code,
-            member_count=len(members),
-            members=members,
-            share_summary_text=summary_text,
-        )
+    repo = get_repository()
+    trip = _get_trip_or_404(repo, trip_id)
+    share_code = repo.ensure_share_code(trip_id)
+    members = repo.list_members(trip_id)
+    wish_items = repo.list_wish_items(trip_id)
+    bookings = repo.list_bookings(trip_id)
+    summary_text = _build_share_summary_text(
+        trip=trip,
+        share_code=share_code,
+        members=members,
+        wish_items=wish_items,
+        bookings=bookings,
+    )
+    return TripShareInfoResponse(
+        trip_id=trip_id,
+        title=trip["title"],
+        share_code=share_code,
+        member_count=len(members),
+        members=members,
+        share_summary_text=summary_text,
+    )
 
 
 @router.get("/{trip_id}/members", response_model=list[TripMemberResponse])
 def list_members(trip_id: int):
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        rows = conn.execute(
-            "SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id ASC",
-            (trip_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    return repo.list_members(trip_id)
 
 
 @router.post(
@@ -192,23 +139,13 @@ def add_member(trip_id: int, payload: TripMemberCreate):
     if not name:
         raise HTTPException(status_code=422, detail="メンバー名を入力してください。")
 
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        existing = conn.execute(
-            "SELECT id FROM trip_members WHERE trip_id = ? AND name = ?",
-            (trip_id, name),
-        ).fetchone()
-        if existing:
-            raise HTTPException(status_code=409, detail="同じ名前のメンバーが既に参加しています。")
-
-        cur = conn.execute(
-            "INSERT INTO trip_members (trip_id, name, role) VALUES (?, ?, ?)",
-            (trip_id, name, payload.role),
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    if repo.get_member_by_name(trip_id, name):
+        raise HTTPException(
+            status_code=409, detail="同じ名前のメンバーが既に参加しています。"
         )
-        row = conn.execute(
-            "SELECT * FROM trip_members WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
-        return dict(row)
+    return repo.add_member(trip_id, name, payload.role)
 
 
 @router.patch(
@@ -216,34 +153,24 @@ def add_member(trip_id: int, payload: TripMemberCreate):
     response_model=TripMemberResponse,
 )
 def update_member(trip_id: int, member_id: int, payload: TripMemberUpdate):
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        row = conn.execute(
-            "SELECT * FROM trip_members WHERE id = ? AND trip_id = ?",
-            (member_id, trip_id),
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Member not found")
-        existing = dict(row)
-        new_name = payload.name.strip() if payload.name is not None else existing["name"]
-        if not new_name:
-            raise HTTPException(status_code=422, detail="メンバー名を入力してください。")
-        new_role = payload.role if payload.role is not None else existing["role"]
-        if new_name != existing["name"]:
-            dup = conn.execute(
-                "SELECT id FROM trip_members WHERE trip_id = ? AND name = ? AND id != ?",
-                (trip_id, new_name, member_id),
-            ).fetchone()
-            if dup:
-                raise HTTPException(status_code=409, detail="同じ名前のメンバーが既に参加しています。")
-        conn.execute(
-            "UPDATE trip_members SET name = ?, role = ? WHERE id = ?",
-            (new_name, new_role, member_id),
-        )
-        updated = conn.execute(
-            "SELECT * FROM trip_members WHERE id = ?", (member_id,)
-        ).fetchone()
-        return dict(updated)
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    existing = repo.get_member(trip_id, member_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    new_name = payload.name.strip() if payload.name is not None else existing["name"]
+    if not new_name:
+        raise HTTPException(status_code=422, detail="メンバー名を入力してください。")
+    new_role = payload.role if payload.role is not None else existing["role"]
+
+    if new_name != existing["name"]:
+        dup = repo.get_member_by_name(trip_id, new_name)
+        if dup and dup["id"] != member_id:
+            raise HTTPException(
+                status_code=409, detail="同じ名前のメンバーが既に参加しています。"
+            )
+    return repo.update_member(member_id, new_name, new_role)
 
 
 @router.delete(
@@ -251,26 +178,18 @@ def update_member(trip_id: int, member_id: int, payload: TripMemberUpdate):
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_member(trip_id: int, member_id: int):
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        row = conn.execute(
-            "SELECT id FROM trip_members WHERE id = ? AND trip_id = ?",
-            (member_id, trip_id),
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Member not found")
-        conn.execute("DELETE FROM trip_members WHERE id = ?", (member_id,))
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    if not repo.get_member(trip_id, member_id):
+        raise HTTPException(status_code=404, detail="Member not found")
+    repo.delete_member(member_id)
 
 
 @router.get("/{trip_id}/comments", response_model=list[TripCommentResponse])
 def list_comments(trip_id: int):
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        rows = conn.execute(
-            "SELECT * FROM trip_comments WHERE trip_id = ? ORDER BY id ASC",
-            (trip_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    return repo.list_comments(trip_id)
 
 
 @router.post(
@@ -284,16 +203,9 @@ def add_comment(trip_id: int, payload: TripCommentCreate):
     if not author or not body:
         raise HTTPException(status_code=422, detail="名前とメモ内容を入力してください。")
 
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        cur = conn.execute(
-            "INSERT INTO trip_comments (trip_id, author_name, body) VALUES (?, ?, ?)",
-            (trip_id, author, body),
-        )
-        row = conn.execute(
-            "SELECT * FROM trip_comments WHERE id = ?", (cur.lastrowid,)
-        ).fetchone()
-        return dict(row)
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    return repo.add_comment(trip_id, author, body)
 
 
 @router.delete(
@@ -301,12 +213,8 @@ def add_comment(trip_id: int, payload: TripCommentCreate):
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_comment(trip_id: int, comment_id: int):
-    with db_session() as conn:
-        _get_trip_or_404(conn, trip_id)
-        row = conn.execute(
-            "SELECT id FROM trip_comments WHERE id = ? AND trip_id = ?",
-            (comment_id, trip_id),
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Comment not found")
-        conn.execute("DELETE FROM trip_comments WHERE id = ?", (comment_id,))
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    if not repo.get_comment(trip_id, comment_id):
+        raise HTTPException(status_code=404, detail="Comment not found")
+    repo.delete_comment(comment_id)
