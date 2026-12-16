@@ -11,7 +11,8 @@ from typing import Any
 import streamlit as st
 
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.home import render_home_page
+from frontend.tabs.dialogs import open_photo_preview_dialog
+from frontend.tabs.home import _photo_data_uri, render_home_page
 from frontend.tabs.plan import render_plan_page
 from frontend.tabs.summary import format_trip_archive_label, render_summary_page
 from frontend.tabs.wishlist import render_wishlist_tab
@@ -358,6 +359,48 @@ def main() -> None:
                     on_change=_on_sidebar_status_change,
                     args=(tid,),
                 )
+                try:
+                    t_photos = client.list_photos(tid)
+                except ApiClientError:
+                    t_photos = []
+                if t_photos:
+                    with st.expander(f"写真 ({len(t_photos)}枚)", expanded=False):
+                        shown = t_photos[:3]
+                        p_cols = st.columns(len(shown))
+                        thumb_css_parts: list[str] = []
+                        for col, ph in zip(p_cols, shown):
+                            uri = _photo_data_uri(client, ph)
+                            if uri:
+                                pid = ph["id"]
+                                thumb_css_parts.append(
+                                    f"""
+                                    .st-key-sidebar_zoom_photo_{pid} button {{
+                                      width: 48px !important;
+                                      min-width: 48px !important;
+                                      height: 36px !important;
+                                      min-height: 36px !important;
+                                      padding: 0 !important;
+                                      border-radius: 6px !important;
+                                      border: 1px solid #E2E8F0 !important;
+                                      background-image: url("{uri}") !important;
+                                      background-size: cover !important;
+                                      background-position: center !important;
+                                      background-color: transparent !important;
+                                    }}
+                                    .st-key-sidebar_zoom_photo_{pid} button p {{
+                                      display: none !important;
+                                    }}
+                                    """
+                                )
+                                if col.button(" ", key=f"sidebar_zoom_photo_{pid}"):
+                                    open_photo_preview_dialog(client, ph)
+                        if thumb_css_parts:
+                            st.markdown(
+                                f"<style>{''.join(thumb_css_parts)}</style>",
+                                unsafe_allow_html=True,
+                            )
+                        if len(t_photos) > 3:
+                            st.caption(f"ほか {len(t_photos) - 3} 枚")
 
     trip = trip_map[selected_id] if selected_id is not None else None
     current_page = st.session_state["current_page"]

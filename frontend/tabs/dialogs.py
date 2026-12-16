@@ -78,3 +78,24 @@ def open_delete_photos_dialog(
         use_container_width=True,
     ):
         st.rerun()
+
+
+@st.dialog("写真プレビュー", width="large")
+def open_photo_preview_dialog(
+    client: ApiClient,
+    photo: dict[str, Any],
+) -> None:
+    """Show an enlarged photo preview inside a modal dialog."""
+    try:
+        img_bytes = client.fetch_photo_bytes(photo["image_url"])
+    except ApiClientError as exc:
+        st.error(str(exc))
+        return
+
+    day_lbl = f"{photo['day_number']}日目" if photo.get("day_number") else "日付未設定"
+    loc_lbl = photo.get("detected_region_name") or "位置情報なし"
+    st.image(
+        img_bytes,
+        caption=f"{photo.get('original_filename', '')}（{day_lbl} | {loc_lbl}）",
+        use_container_width=True,
+    )
