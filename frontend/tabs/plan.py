@@ -250,7 +250,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
     has_transport = "transport" in cats
     has_lodging = "lodging" in cats
 
-    saved_flights = trip.get("flight_search_results")
+    saved_flights = trip.get("flight_search_results") or st.session_state.get(
+        f"fs_last_result_{trip_id}"
+    )
     has_saved_flights = isinstance(saved_flights, dict) and bool(saved_flights.get("candidates"))
     est_price = trip.get("estimated_flight_price")
     flight_badge = f"（採用航空券: ¥{est_price:,}）" if est_price is not None else ""
@@ -283,6 +285,25 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
 
         with col_tr:
             st.markdown("#### 最安の移動方法")
+            if has_saved_flights:
+                ch = saved_flights.get("cheapest") or (saved_flights.get("candidates") or [None])[0]
+                if ch:
+                    with st.container(border=True):
+                        dep_lbl = saved_flights.get("departure_id") or ""
+                        arr_lbl = saved_flights.get("arrival_id") or ""
+                        al_lbl = f"（{ch['airline']}）" if ch.get("airline") else ""
+                        st.markdown(
+                            f"**SerpApi最安航空券 | {dep_lbl}→{arr_lbl}{al_lbl}**"
+                        )
+                        st.markdown(
+                            f"往復概算 **¥{ch['lowest_price']:,}** | "
+                            f"{_format_ja_date(ch['outbound_date'])} 〜 {_format_ja_date(ch['return_date'])}（{ch['nights']}泊）"
+                        )
+                        st.link_button(
+                            "Google Flights で確認",
+                            ch["google_flights_url"],
+                            use_container_width=True,
+                        )
             for idx, opt in enumerate(rec["transport_options"]):
                 badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
                 with st.container(border=True):
@@ -427,7 +448,9 @@ def _format_searched_at(raw: str | None) -> str:
 def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
     """Render SerpApi Google Flights cheapest-date search inside 最安値の移動方法・宿 自動提案."""
     trip_id = trip["id"]
-    saved_results = trip.get("flight_search_results")
+    saved_results = trip.get("flight_search_results") or st.session_state.get(
+        f"fs_last_result_{trip_id}"
+    )
     has_saved = isinstance(saved_results, dict) and bool(saved_results.get("candidates"))
     est_price = trip.get("estimated_flight_price")
 
@@ -565,6 +588,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                         },
                     )
                     if res.get("candidates"):
+                        st.session_state[f"fs_last_result_{trip_id}"] = res
                         st.session_state.pop(f"fs_error_{trip_id}", None)
                         st.toast("航空券の最安候補を保存しました。")
                         st.rerun()

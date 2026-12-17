@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -98,6 +99,20 @@ def generate_flight_date_pairs(
     return [all_pairs[i] for i in indices], total_count
 
 
+def _parse_price_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return int(round(float(val)))
+    cleaned = re.sub(r"[^\d.]", "", str(val))
+    if not cleaned:
+        return None
+    try:
+        return int(round(float(cleaned)))
+    except ValueError:
+        return None
+
+
 def _extract_price_and_insights(payload: dict[str, Any]) -> dict[str, Any] | None:
     insights = payload.get("price_insights") or {}
     best_flights = payload.get("best_flights") or []
@@ -109,21 +124,17 @@ def _extract_price_and_insights(payload: dict[str, Any]) -> dict[str, Any] | Non
     if lowest_price is None and other_flights:
         lowest_price = other_flights[0].get("price")
 
-    if lowest_price is None:
-        return None
-
-    try:
-        price_int = int(round(float(lowest_price)))
-    except (TypeError, ValueError):
+    price_int = _parse_price_int(lowest_price)
+    if price_int is None:
         return None
 
     typical_range = insights.get("typical_price_range")
     clean_range: list[int] | None = None
     if isinstance(typical_range, (list, tuple)) and len(typical_range) == 2:
-        try:
-            clean_range = [int(round(float(typical_range[0]))), int(round(float(typical_range[1])))]
-        except (TypeError, ValueError):
-            clean_range = None
+        low_r = _parse_price_int(typical_range[0])
+        high_r = _parse_price_int(typical_range[1])
+        if low_r is not None and high_r is not None:
+            clean_range = [low_r, high_r]
 
     airline = ""
     first_itinerary = best_flights[0] if best_flights else (other_flights[0] if other_flights else None)
