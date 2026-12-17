@@ -12,8 +12,8 @@ WishCategory = Literal["場所", "食", "体験", "宿"]
 BudgetTier = Literal["無料", "安い", "高め"]
 BookingType = Literal["飛行機", "新幹線", "宿", "食事", "その他"]
 RegionSource = Literal["exif", "manual"]
-CollageTemplate = Literal["grid", "polaroid", "magazine"]
-CollageTheme = Literal["light", "cream", "dark"]
+CollageTemplate = Literal["poster", "gradient", "newspaper", "black_grid"]
+CollageBorderSize = Literal["thin", "medium", "thick"]
 TripStatus = Literal["計画中", "旅行中", "完了済み"]
 MemberRole = Literal["幹事", "メンバー"]
 
@@ -253,10 +253,28 @@ class PhotoResponse(BaseModel):
 
 class CollageRequest(BaseModel):
     photo_ids: list[int] = Field(default_factory=list)
-    template: CollageTemplate = "grid"
-    theme: CollageTheme = "cream"
+    template: CollageTemplate = "poster"
+    date_text: str = Field(default="", max_length=60)
+    headline: str = Field(default="", max_length=120)
+    article_body: str = Field(default="", max_length=1200)
+    photo_captions: list[str] = Field(default_factory=list)
+    footer_memo: str = Field(default="", max_length=200)
+    border_size: CollageBorderSize = "medium"
+    theme: str = Field(default="", max_length=40)
     title: str = Field(default="", max_length=100)
     subtitle: str = Field(default="", max_length=150)
+
+
+class CollageResponse(BaseModel):
+    id: int
+    trip_id: int
+    title: str
+    subtitle: str
+    template: str
+    theme: str
+    file_path: str
+    image_url: str
+    created_at: str
 
 
 # --- Regions ---

@@ -86,6 +86,9 @@ def _record_mutation_revisions(method: str, path: str) -> None:
     if path.startswith("/api/photos/"):
         revisions.bump_many(("photos", None), ("trips", None))
         return
+    if path.startswith("/api/collages/"):
+        revisions.bump("collages")
+        return
 
     match = _TRIP_SUB_RE.match(path)
     if not match:
@@ -99,6 +102,7 @@ def _record_mutation_revisions(method: str, path: str) -> None:
                 ("trip", trip_id),
                 ("visited_regions", None),
                 ("photos", trip_id),
+                ("collages", trip_id),
                 ("bookings", trip_id),
                 ("wish_items", trip_id),
                 ("members", trip_id),
@@ -129,6 +133,8 @@ def _record_mutation_revisions(method: str, path: str) -> None:
         revisions.bump_many(("bookings", trip_id), ("summary", trip_id))
     elif sub == "photos":
         revisions.bump_many(("photos", trip_id), ("visited_regions", None))
+    elif sub == "collages":
+        revisions.bump("collages", trip_id)
     elif sub == "members":
         revisions.bump_many(("members", trip_id), ("share_info", trip_id))
     elif sub == "comments":

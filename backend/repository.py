@@ -284,10 +284,13 @@ class SqliteRepository:
             photo_rows = conn.execute(
                 "SELECT file_path FROM photos WHERE trip_id = ?", (trip_id,)
             ).fetchall()
+            collage_rows = conn.execute(
+                "SELECT file_path FROM collages WHERE trip_id = ?", (trip_id,)
+            ).fetchall()
             conn.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
 
         uploads_dir = get_uploads_dir()
-        for pr in photo_rows:
+        for pr in list(photo_rows) + list(collage_rows):
             fp = uploads_dir / pr["file_path"]
             if fp.exists() and fp.is_file():
                 fp.unlink()
@@ -556,6 +559,63 @@ class SqliteRepository:
                 (photo_id,),
             )
             conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        if file_path.exists() and file_path.is_file():
+            file_path.unlink()
+
+    # --- Saved Collages ---
+    def list_collages(self, trip_id: int) -> list[dict[str, Any]]:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collages WHERE trip_id = ? ORDER BY id DESC",
+                (trip_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_collage(self, collage_id: int) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (collage_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_collage(
+        self,
+        trip_id: int,
+        title: str,
+        subtitle: str,
+        template: str,
+        theme: str,
+        raw_bytes: bytes,
+    ) -> dict[str, Any]:
+        trip_dir = get_uploads_dir() / str(trip_id)
+        trip_dir.mkdir(parents=True, exist_ok=True)
+        unique_name = f"collage_{uuid.uuid4().hex}.png"
+        dest_path = trip_dir / unique_name
+        dest_path.write_bytes(raw_bytes)
+        rel_path = f"{trip_id}/{unique_name}"
+
+        with db_session() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO collages (trip_id, title, subtitle, template, theme, file_path)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (trip_id, title, subtitle, template, theme, rel_path),
+            )
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return dict(row)
+
+    def delete_collage(self, collage_id: int) -> None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (collage_id,)
+            ).fetchone()
+            if not row:
+                return
+            file_path = get_uploads_dir() / row["file_path"]
+            conn.execute("DELETE FROM collages WHERE id = ?", (collage_id,))
         if file_path.exists() and file_path.is_file():
             file_path.unlink()
 
@@ -941,6 +1001,8 @@ class SupabaseRepository:
         photos = self.list_photos(trip_id)
         for ph in photos:
             self._delete_storage_object(ph["file_path"])
+        for col in self.list_collages(trip_id):
+            self._delete_storage_object(col["file_path"])
         self._rest("DELETE", "trips", params={"id": f"eq.{trip_id}"})
 
     # --- Date Candidates ---
@@ -1185,6 +1247,57 @@ class SupabaseRepository:
             )
         self._rest("DELETE", "photos", params={"id": f"eq.{photo_id}"})
         self._delete_storage_object(photo["file_path"])
+
+    # --- Saved Collages ---
+    def list_collages(self, trip_id: int) -> list[dict[str, Any]]:
+        rows = (
+            self._rest(
+                "GET",
+                "collages",
+                params={"trip_id": f"eq.{trip_id}", "order": "id.desc"},
+            )
+            or []
+        )
+        return sorted(rows, key=lambda r: -int(r["id"]))
+
+    def get_collage(self, collage_id: int) -> dict[str, Any] | None:
+        rows = self._rest(
+            "GET", "collages", params={"id": f"eq.{collage_id}", "limit": "1"}
+        )
+        return rows[0] if rows else None
+
+    def save_collage(
+        self,
+        trip_id: int,
+        title: str,
+        subtitle: str,
+        template: str,
+        theme: str,
+        raw_bytes: bytes,
+    ) -> dict[str, Any]:
+        unique_name = f"collage_{uuid.uuid4().hex}.png"
+        rel_path = f"{trip_id}/{unique_name}"
+        self._upload_storage_object(rel_path, raw_bytes, "image/png")
+
+        payload = {
+            "trip_id": trip_id,
+            "title": title,
+            "subtitle": subtitle,
+            "template": template,
+            "theme": theme,
+            "file_path": rel_path,
+        }
+        rows = self._rest(
+            "POST", "collages", json_body=payload, prefer="return=representation"
+        )
+        return rows[0]
+
+    def delete_collage(self, collage_id: int) -> None:
+        col = self.get_collage(collage_id)
+        if not col:
+            return
+        self._rest("DELETE", "collages", params={"id": f"eq.{collage_id}"})
+        self._delete_storage_object(col["file_path"])
 
     # --- Visited Regions ---
     def list_visited_regions(

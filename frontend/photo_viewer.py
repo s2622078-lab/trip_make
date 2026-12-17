@@ -356,6 +356,7 @@ export default function(component) {
   }
 
   let currentIndex = Math.max(0, Math.min(Number(data?.initial_index || 0), photos.length - 1));
+  const readOnly = Boolean(data?.read_only);
   const selectedSet = new Set((data?.selected_ids || []).map((v) => Number(v)));
 
   const backdrop = parentElement.querySelector(".pv-backdrop");
@@ -373,6 +374,12 @@ export default function(component) {
   const counterEl = parentElement.querySelector('[data-role="counter"]');
   const selectedCountEl = parentElement.querySelector('[data-role="selected-count"]');
   const createBtn = parentElement.querySelector('[data-role="create-collage"]');
+
+  if (readOnly) {
+    toggleBtn.style.display = "none";
+    selectedCountEl.style.display = "none";
+    createBtn.style.display = "none";
+  }
 
   const htmlEl = document.documentElement;
   const bodyEl = document.body;
@@ -607,14 +614,17 @@ def render_fullscreen_photo_viewer(
     initial_index: int,
     selected_ids: list[int],
     open_nonce: int,
+    read_only: bool = False,
+    viewer_id: str = "photos",
 ) -> dict[str, Any] | None:
     """Mount the fullscreen photo viewer and return action event when closed or transitioning."""
     result = _viewer_component(
-        key=f"fullscreen_photo_viewer_{trip_id}_{open_nonce}",
+        key=f"fullscreen_{viewer_id}_viewer_{trip_id}_{open_nonce}",
         data={
             "photos": photos_payload,
             "initial_index": initial_index,
             "selected_ids": selected_ids,
+            "read_only": read_only,
         },
         on_action_change=lambda: None,
     )

@@ -35,6 +35,7 @@ class FakeSupabaseBackend:
             "wish_items": [],
             "bookings": [],
             "photos": [],
+            "collages": [],
             "visited_regions": [],
             "trip_members": [],
             "trip_comments": [],
@@ -140,6 +141,7 @@ class FakeSupabaseBackend:
                     "wish_items",
                     "bookings",
                     "photos",
+                    "collages",
                     "trip_members",
                     "trip_comments",
                 ):
@@ -349,6 +351,20 @@ def test_supabase_repository_crud_and_idempotent_sqlite_sync(
     assert after_hdr_del is not None
     assert after_hdr_del["header_photo_id"] is None
     assert after_hdr_del["header_image_url"] is None
+
+    # Saved collages work on SupabaseRepository too
+    saved_col = sb_repo.save_collage(
+        trip_id=remote_trip["id"],
+        title="京都まとめ",
+        subtitle="2026.10",
+        template="polaroid",
+        theme="cream",
+        raw_bytes=img_buf.getvalue(),
+    )
+    assert len(sb_repo.list_collages(remote_trip["id"])) == 1
+    assert sb_repo.read_photo_bytes(saved_col["file_path"]) == img_buf.getvalue()
+    sb_repo.delete_collage(saved_col["id"])
+    assert sb_repo.list_collages(remote_trip["id"]) == []
 
 
 def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
