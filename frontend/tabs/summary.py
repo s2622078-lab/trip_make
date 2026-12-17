@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections import defaultdict
 from datetime import date
 from typing import Any, Callable
@@ -11,10 +12,10 @@ import streamlit.components.v1 as components
 
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
+from frontend.photo_viewer import render_fullscreen_photo_viewer, scroll_to_collage_anchor
 from frontend.tabs.dialogs import (
     open_delete_photos_dialog,
     open_delete_trip_dialog,
-    open_photo_preview_dialog,
 )
 
 TEMPLATE_OPTIONS = {
@@ -28,6 +29,13 @@ THEME_OPTIONS = {
     "light": "ホワイト",
     "dark": "ダーク",
 }
+
+
+def _photo_data_uri(img_bytes: bytes, filename: str) -> str:
+    lower = filename.lower()
+    mime = "image/png" if lower.endswith(".png") else ("image/webp" if lower.endswith(".webp") else "image/jpeg")
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    return f"data:{mime};base64,{b64}"
 
 
 def format_trip_short_date(trip: dict[str, Any]) -> str:
@@ -345,36 +353,71 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
 
         cols = st.columns(4)
         photo_btn_css: list[str] = []
+        viewer_photos: list[dict[str, Any]] = []
         for idx, ph in enumerate(photos):
             with cols[idx % 4]:
-                is_header = ph["id"] == current_header_id
-                with st.container(border=True, key=f"summary_photo_card_{ph['id']}"):
+                pid = ph["id"]
+                is_header = pid == current_header_id
+                is_selected = bool(st.session_state.get(f"sel_photo_{pid}", False))
+                img_bytes = client.fetch_photo_bytes(ph["image_url"])
+                data_uri = _photo_data_uri(img_bytes, ph.get("original_filename") or "")
+                day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
+                loc_lbl = ph["detected_region_name"] or "位置情報なし"
+                viewer_photos.append(
+                    {
+                        "id": pid,
+                        "src": data_uri,
+                        "filename": ph["original_filename"],
+                        "meta": f"{day_lbl} | {loc_lbl}",
+                    }
+                )
+
+                with st.container(border=True, key=f"summary_photo_card_{pid}"):
                     top_l, top_r = st.columns([1.0, 1.8])
-                    top_l.checkbox("選択", key=f"sel_photo_{ph['id']}")
+                    top_l.checkbox("選択", key=f"sel_photo_{pid}")
+                    badges: list[str] = []
+                    if is_selected:
+                        badges.append(
+                            "<span style='background:#DBEAFE;color:#1D4ED8;"
+                            "border:1px solid #93C5FD;border-radius:999px;"
+                            "padding:2px 8px;font-size:11px;font-weight:700;'>"
+                            "✓ 選択中</span>"
+                        )
                     if is_header:
-                        top_r.markdown(
-                            "<div style='text-align:right;margin-top:4px;'>"
+                        badges.append(
                             "<span style='background:#DCFCE7;color:#15803D;"
                             "border:1px solid #86EFAC;border-radius:999px;"
-                            "padding:2px 9px;font-size:12px;font-weight:700;'>"
-                            "✓ ヘッダー選択済み</span></div>",
+                            "padding:2px 8px;font-size:11px;font-weight:700;'>"
+                            "✓ ヘッダー選択済み</span>"
+                        )
+                    if badges:
+                        top_r.markdown(
+                            "<div style='display:flex;flex-wrap:wrap;justify-content:flex-end;"
+                            f"gap:4px;margin-top:4px;'>{''.join(badges)}</div>",
                             unsafe_allow_html=True,
                         )
-                    img_bytes = client.fetch_photo_bytes(ph["image_url"])
-                    import base64
-                    b64 = base64.b64encode(img_bytes).decode("ascii")
-                    pid = ph["id"]
-                    card_border_css = (
-                        f"""
+
+                    if is_selected:
+                        card_border_css = f"""
+                        .st-key-summary_photo_card_{pid} {{
+                          border: 2.5px solid #2563EB !important;
+                          background-color: #EFF6FF !important;
+                          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.14) !important;
+                        }}
+                        """
+                        img_border = "3px solid #2563EB"
+                    elif is_header:
+                        card_border_css = f"""
                         .st-key-summary_photo_card_{pid} {{
                           border: 2px solid #0F766E !important;
                           background-color: #F0FDF4 !important;
                         }}
                         """
-                        if is_header
-                        else ""
-                    )
-                    img_border = "3px solid #0F766E" if is_header else "1px solid #E2E8F0"
+                        img_border = "3px solid #0F766E"
+                    else:
+                        card_border_css = ""
+                        img_border = "1px solid #E2E8F0"
+
                     photo_btn_css.append(
                         f"""
                         {card_border_css}
@@ -385,7 +428,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                           padding: 0 !important;
                           border-radius: 8px !important;
                           border: {img_border} !important;
-                          background-image: url("data:image/jpeg;base64,{b64}") !important;
+                          background-image: url("{data_uri}") !important;
                           background-size: cover !important;
                           background-position: center !important;
                           background-color: transparent !important;
@@ -396,14 +439,17 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                         """
                     )
                     if st.button(" ", key=f"summary_zoom_photo_{pid}", use_container_width=True):
-                        open_photo_preview_dialog(client, ph)
-                    day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
-                    loc_lbl = ph["detected_region_name"] or "位置情報なし"
+                        st.session_state[f"photo_viewer_open_{trip_id}"] = True
+                        st.session_state[f"photo_viewer_index_{trip_id}"] = idx
+                        st.session_state[f"photo_viewer_nonce_{trip_id}"] = (
+                            st.session_state.get(f"photo_viewer_nonce_{trip_id}", 0) + 1
+                        )
+                        st.rerun()
                     st.caption(f"{ph['original_filename']}\n{day_lbl} | {loc_lbl}")
                     if is_header:
                         if st.button(
                             "選択済み（解除）",
-                            key=f"clear_header_photo_{ph['id']}",
+                            key=f"clear_header_photo_{pid}",
                             type="primary",
                             use_container_width=True,
                         ):
@@ -415,23 +461,92 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     else:
                         if st.button(
                             "ヘッダーに設定",
-                            key=f"set_header_photo_{ph['id']}",
+                            key=f"set_header_photo_{pid}",
                             use_container_width=True,
                         ):
                             try:
-                                client.update_trip(trip_id, {"header_photo_id": ph["id"]})
+                                client.update_trip(trip_id, {"header_photo_id": pid})
                                 st.rerun()
                             except ApiClientError as exc:
                                 st.error(str(exc))
-                    if st.button("削除", key=f"del_photo_{ph['id']}", use_container_width=True):
-                        client.delete_photo(ph["id"])
-                        st.session_state.pop(f"sel_photo_{ph['id']}", None)
+                    if st.button("削除", key=f"del_photo_{pid}", use_container_width=True):
+                        client.delete_photo(pid)
+                        st.session_state.pop(f"sel_photo_{pid}", None)
+                        st.session_state[f"photo_viewer_open_{trip_id}"] = False
                         st.rerun()
         if photo_btn_css:
             st.markdown(f"<style>{''.join(photo_btn_css)}</style>", unsafe_allow_html=True)
 
+        # Sticky footer bar for photo selection -> collage flow
+        selected_photo_ids = [
+            ph["id"] for ph in photos if st.session_state.get(f"sel_photo_{ph['id']}", False)
+        ]
+        st.markdown(
+            f"""
+            <style>
+              .st-key-gallery_sticky_footer_{trip_id} {{
+                position: sticky;
+                bottom: 12px;
+                z-index: 90;
+                background: rgba(255, 255, 255, 0.94);
+                backdrop-filter: blur(10px);
+                border: 1px solid #CBD5E1;
+                border-radius: 14px;
+                padding: 10px 16px;
+                box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+                margin-top: 8px;
+              }}
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.container(key=f"gallery_sticky_footer_{trip_id}"):
+            gf_l, gf_r = st.columns([2.6, 1.4])
+            with gf_l:
+                st.markdown(f"**選択中: {len(selected_photo_ids)}枚**")
+                if not selected_photo_ids:
+                    st.caption("写真をタップして拡大表示・選択できます。")
+            with gf_r:
+                if st.button(
+                    f"コラージュを作成（{len(selected_photo_ids)}枚）"
+                    if selected_photo_ids
+                    else "コラージュを作成",
+                    key=f"gallery_create_collage_btn_{trip_id}",
+                    type="primary",
+                    disabled=not selected_photo_ids,
+                    use_container_width=True,
+                ):
+                    st.session_state[f"col_photos_{trip_id}"] = list(selected_photo_ids)
+                    st.session_state[f"scroll_to_collage_{trip_id}"] = True
+                    st.rerun()
+
+        if st.session_state.get(f"photo_viewer_open_{trip_id}", False):
+            action = render_fullscreen_photo_viewer(
+                trip_id=trip_id,
+                photos_payload=viewer_photos,
+                initial_index=st.session_state.get(f"photo_viewer_index_{trip_id}", 0),
+                selected_ids=selected_photo_ids,
+                open_nonce=st.session_state.get(f"photo_viewer_nonce_{trip_id}", 0),
+            )
+            if action is not None:
+                new_selected = {int(v) for v in action.get("selected_ids", [])}
+                for ph in photos:
+                    st.session_state[f"sel_photo_{ph['id']}"] = ph["id"] in new_selected
+                st.session_state[f"photo_viewer_open_{trip_id}"] = False
+                if action.get("type") == "create_collage" and new_selected:
+                    st.session_state[f"col_photos_{trip_id}"] = [
+                        ph["id"] for ph in photos if ph["id"] in new_selected
+                    ]
+                    st.session_state[f"scroll_to_collage_{trip_id}"] = True
+                st.rerun()
+
     st.divider()
+    st.markdown(f'<div id="collage-section-{trip_id}"></div>', unsafe_allow_html=True)
     st.subheader("2. SNS用コラージュ自動生成")
+    if st.session_state.pop(f"scroll_to_collage_{trip_id}", False):
+        scroll_nonce = st.session_state.get(f"scroll_collage_nonce_{trip_id}", 0) + 1
+        st.session_state[f"scroll_collage_nonce_{trip_id}"] = scroll_nonce
+        scroll_to_collage_anchor(trip_id, nonce=scroll_nonce)
     if not photos:
         st.caption("写真を1枚以上アップロードするとコラージュを生成できます。")
     else:
@@ -441,15 +556,21 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             for p in photos
         }
         default_ids = [p["id"] for p in photos[:9]]
+        col_key = f"col_photos_{trip_id}"
+        if col_key not in st.session_state:
+            st.session_state[col_key] = default_ids
+        else:
+            st.session_state[col_key] = [
+                pid for pid in st.session_state[col_key] if pid in photo_labels
+            ]
 
         c1, c2 = st.columns([2, 1])
         with c1:
             selected_ids = st.multiselect(
                 "使う写真を選択",
                 options=list(photo_labels.keys()),
-                default=default_ids,
                 format_func=lambda pid: photo_labels[pid],
-                key=f"col_photos_{trip_id}",
+                key=col_key,
             )
             col_title = st.text_input(
                 "コラージュタイトル", value=trip["title"], key=f"col_title_{trip_id}"
