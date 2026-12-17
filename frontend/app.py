@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import html
+import math
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -24,6 +25,10 @@ from frontend.api_client import (  # noqa: E402
     extract_share_id_from_input,
 )
 from frontend.tabs.dialogs import open_photo_preview_dialog  # noqa: E402
+from frontend.tabs.itinerary import (  # noqa: E402
+    _SPOT_SORT_ORDER,
+    parse_spot_slot_memo,
+)
 from frontend.tabs.home import (  # noqa: E402
     _photo_data_uri,
     render_home_header,
@@ -39,6 +44,17 @@ PAGE_WISHLIST = "wishlist"
 PAGE_SUMMARY = "summary"
 HOME_ICON_PATH = Path(__file__).resolve().parent / "assets" / "home_icon.png"
 VALID_PAGES = {PAGE_HOME, PAGE_PLAN, PAGE_WISHLIST, PAGE_SUMMARY}
+
+# 日別スポットマップで使う日ごとの色 (RGB)
+DAY_COLORS = [
+    [29, 78, 216],
+    [239, 68, 68],
+    [16, 185, 129],
+    [245, 158, 11],
+    [139, 92, 246],
+    [236, 72, 153],
+    [20, 184, 166],
+]
 
 st.set_page_config(
     page_title="ゆる旅プランナー | 安さ優先・時間軸なし旅行計画",
@@ -70,15 +86,19 @@ st.markdown(
 
 
 @st.cache_data(ttl=3600)
-def _geocode_place(place_name: str, token: str) -> tuple[float, float] | None:
+def _geocode_place(
+    place_name: str,
+    token: str,
+    proximity: tuple[float, float] | None = None,
+) -> tuple[float, float] | None:
+    """地名を (lon, lat) に変換する. proximity を渡すとその近くの候補を優先する."""
     if not place_name.strip():
         return None
     url = f"https://api.mapbox.com/geocoding/v5/mapbox.places/{requests.utils.quote(place_name)}.json"
-    res = requests.get(
-        url,
-        params={"access_token": token, "language": "ja", "limit": 1},
-        timeout=10,
-    )
+    params: dict[str, Any] = {"access_token": token, "language": "ja", "limit": 1}
+    if proximity:
+        params["proximity"] = f"{proximity[0]},{proximity[1]}"
+    res = requests.get(url, params=params, timeout=10)
     res.raise_for_status()
     features = res.json().get("features", [])
     if not features:
@@ -107,67 +127,272 @@ def _fetch_mapbox_route(
     return routes[0]["geometry"]["coordinates"]
 
 
-def _render_plan_route_map(trip: dict[str, Any]) -> None:
-    """計画ページの下部にMapboxルート地図を表示する."""
+def _trip_days(trip: dict[str, Any]) -> list[date]:
+    """旅行の各日付 (泊数+1日分) を返す."""
+    start_raw = trip.get("confirmed_start_date") or trip["start_window"]
+    start = date.fromisoformat(start_raw)
+    return [start + timedelta(days=i) for i in range(int(trip["nights"]) + 1)]
+
+
+def _fit_view_state(points: list[list[float]]) -> pdk.ViewState:
+    """点の範囲から中心とズームを計算する(1点だけでも動く)."""
+    lons = [p[0] for p in points]
+    lats = [p[1] for p in points]
+    center_lon = (min(lons) + max(lons)) / 2
+    center_lat = (min(lats) + max(lats)) / 2
+    span = max(max(lons) - min(lons), max(lats) - min(lats))
+    if span < 0.005:
+        zoom = 14.0
+    else:
+        zoom = max(2.0, min(14.0, math.log2(360 / span) - 1.2))
+    return pdk.ViewState(longitude=center_lon, latitude=center_lat, zoom=zoom)
+
+
+def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """(lon, lat) 2点間の直線距離 (km)."""
+    lon1, lat1, lon2, lat2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 6371.0 * 2 * math.asin(math.sqrt(h))
+
+
+@st.cache_data(ttl=3600)
+def _geocode_spot_mapbox(
+    query: str,
+    token: str,
+    bias: tuple[float, float] | None = None,
+    max_km: float = 300.0,
+) -> tuple[float, float] | None:
+    """Mapboxで観光スポットを検索する. 日本に絞り、目的地から遠すぎる候補は除外する."""
+    if not query.strip():
+        return None
+    url = f"https://api.mapbox.com/geocoding/v5/mapbox.places/{requests.utils.quote(query)}.json"
+    params: dict[str, Any] = {
+        "access_token": token,
+        "language": "ja",
+        "country": "jp",
+        "limit": 5,
+        "types": "poi,address,place,locality,neighborhood",
+    }
+    if bias:
+        params["proximity"] = f"{bias[0]},{bias[1]}"
+    res = requests.get(url, params=params, timeout=10)
+    res.raise_for_status()
+    features = res.json().get("features", [])
+
+    candidates: list[tuple[tuple[float, float], str]] = []
+    for f in features:
+        lon, lat = f["center"]
+        pos = (float(lon), float(lat))
+        if bias and _haversine_km(bias, pos) > max_km:
+            continue
+        candidates.append((pos, f"{f.get('text', '')} {f.get('place_name', '')}"))
+    if not candidates:
+        return None
+
+    # 検索語の先頭(施設名)が結果の名前に含まれるものを優先。同順位ならMapboxの順位のまま
+    head = query.split()[0]
+    candidates.sort(key=lambda c: 0 if head in c[1] else 1)
+    return candidates[0][0]
+
+
+@st.cache_data(ttl=3600)
+def _geocode_spot_google(
+    query: str,
+    api_key: str,
+    bias: tuple[float, float] | None = None,
+) -> tuple[float, float] | None:
+    """Google Places (New) のテキスト検索で施設を探す."""
+    if not query.strip():
+        return None
+    body: dict[str, Any] = {"textQuery": query, "languageCode": "ja", "regionCode": "JP", "pageSize": 1}
+    if bias:
+        body["locationBias"] = {
+            "circle": {
+                "center": {"latitude": bias[1], "longitude": bias[0]},
+                "radius": 50000.0,
+            }
+        }
+    res = requests.post(
+        "https://places.googleapis.com/v1/places:searchText",
+        json=body,
+        headers={
+            "X-Goog-Api-Key": api_key,
+            "X-Goog-FieldMask": "places.location,places.displayName",
+        },
+        timeout=10,
+    )
+    res.raise_for_status()
+    places = res.json().get("places", [])
+    if not places:
+        return None
+    loc = places[0]["location"]
+    return float(loc["longitude"]), float(loc["latitude"])
+
+
+def _locate_spot(
+    query: str,
+    token: str,
+    bias: tuple[float, float] | None,
+    google_key: str,
+) -> tuple[float, float] | None:
+    """Googleキーがあれば先に使い、見つからなければMapboxで探す."""
+    if google_key:
+        try:
+            pos = _geocode_spot_google(query, google_key, bias)
+            if pos:
+                return pos
+        except requests.RequestException:
+            pass
+    return _geocode_spot_mapbox(query, token, bias)
+
+
+def _spot_search_query(item: dict[str, Any], dest: str) -> str:
+    """Wish項目の名前+エリア(なければ目的地)から検索語を作る."""
+    name = (item.get("name") or "").strip()
+    hint = (item.get("area") or "").strip() or dest
+    if hint and hint not in name:
+        return f"{name} {hint}"
+    return name
+
+
+def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
+    """ゆるいボードの「行きたい場所・やること」を日ごとに色分けして地図にプロットする."""
     st.divider()
-    st.subheader("移動ルートマップ")
-    
+    st.subheader("日別 行きたい場所マップ")
+    st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
+
     token = st.secrets.get("MAPBOX_API_KEY", "")
     if not token:
-        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定するとルート地図が表示されます。")
+        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
         return
-
-    origin = (trip.get("origin") or "").strip()
-    destination = (trip.get("destination") or "").strip()
-    if not origin or not destination:
-        st.caption("出発地と目的地を設定すると、ここにルートが表示されます。")
-        return
+    google_key = st.secrets.get("GOOGLE_MAPS_API_KEY", "")
 
     try:
-        start = _geocode_place(origin, token)
-        end = _geocode_place(destination, token)
-    except requests.RequestException as exc:
-        st.warning(f"位置情報の取得に失敗しました: {exc}")
+        wish_items = client.list_wish_items(trip["id"])
+    except ApiClientError as exc:
+        st.warning(f"行きたい場所の取得に失敗しました: {exc}")
         return
 
-    if not start or not end:
-        st.warning(f"「{origin}」または「{destination}」の位置が見つかりませんでした。")
+    days = _trip_days(trip)
+    labels = [f"{i + 1}日目 ({d.month}/{d.day})" for i, d in enumerate(days)]
+
+    # 日ごとに「場所」「体験」を集め、午前→午後→夜→指定なしの順に並べる
+    by_day: dict[int, list[dict[str, Any]]] = {}
+    for w in wish_items:
+        day_no = w.get("assigned_day")
+        if w.get("category") not in ("場所", "体験"):
+            continue
+        if not isinstance(day_no, int) or not (1 <= day_no <= len(days)):
+            continue
+        by_day.setdefault(day_no, []).append(w)
+    for items in by_day.values():
+        items.sort(
+            key=lambda w: (
+                _SPOT_SORT_ORDER.get(parse_spot_slot_memo(w.get("memo"))[0], 3),
+                w["id"],
+            )
+        )
+
+    if not by_day:
+        st.caption("ボードの「行きたい場所・やること」に場所を追加すると、ここに地図が表示されます。")
         return
 
-    try:
-        path = _fetch_mapbox_route(start, end, token)
-    except requests.RequestException:
-        path = [list(start), list(end)]
+    # --- 表示する日の選択（場所がある日だけ）---
+    active_days = sorted(by_day)
+    options = ["すべての日"] + [labels[d - 1] for d in active_days]
+    choice = st.radio("表示する日", options, horizontal=True, key=f"spot_view_{trip['id']}")
+    if choice == "すべての日":
+        target_days = active_days
+    else:
+        target_days = [active_days[options.index(choice) - 1]]
 
-    path_layer = pdk.Layer(
-        "PathLayer",
-        data=[{"path": path, "name": f"{origin} → {destination}"}],
-        get_path="path",
-        get_color=[29, 78, 216, 220],
-        width_scale=20,
-        width_min_pixels=4,
-    )
-    point_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=[
-            {"position": list(start), "name": f"出発: {origin}", "color": [16, 185, 129, 255]},
-            {"position": list(end), "name": f"到着: {destination}", "color": [239, 68, 68, 255]},
-        ],
-        get_position="position",
-        get_fill_color="color",
-        get_radius=800,
-        radius_min_pixels=6,
-        radius_max_pixels=12,
-    )
+    # 目的地を基準に検索精度を上げる
+    bias = None
+    dest = (trip.get("destination") or "").strip()
+    if dest:
+        try:
+            bias = _geocode_place(dest, token)
+        except requests.RequestException:
+            bias = None
 
-    view_state = pdk.ViewState(
-        longitude=(start[0] + end[0]) / 2,
-        latitude=(start[1] + end[1]) / 2,
-        zoom=6,
-    )
+    path_data: list[dict[str, Any]] = []
+    point_data: list[dict[str, Any]] = []
+    text_data: list[dict[str, Any]] = []
+    all_points: list[list[float]] = []
+
+    for day_no in target_days:
+        label = labels[day_no - 1]
+        color = DAY_COLORS[(day_no - 1) % len(DAY_COLORS)]
+        coords: list[tuple[float, float]] = []
+        for order, item in enumerate(by_day[day_no], start=1):
+            query = _spot_search_query(item, dest)
+            try:
+                pos = _locate_spot(query, token, bias, google_key)
+            except requests.RequestException as exc:
+                st.warning(f"「{item['name']}」の取得に失敗しました: {exc}")
+                continue
+            if not pos:
+                st.warning(f"「{item['name']}」が見つかりませんでした（{label}）。正式名称やエリアを入れると見つかりやすくなります。")
+                continue
+            slot, _ = parse_spot_slot_memo(item.get("memo"))
+            slot_txt = f"[{slot}] " if slot != "指定なし" else ""
+            coords.append(pos)
+            all_points.append(list(pos))
+            point_data.append(
+                {
+                    "position": list(pos),
+                    "name": f"{label} {order}. {slot_txt}{item['name']}",
+                    "color": color + [255],
+                }
+            )
+            text_data.append({"position": list(pos), "label": str(order)})
+
+        # 隣り合うスポット同士をMapboxルートでつなぐ
+        full_path: list[list[float]] = []
+        for p, q in zip(coords, coords[1:]):
+            try:
+                full_path.extend(_fetch_mapbox_route(p, q, token))
+            except requests.RequestException:
+                full_path.extend([list(p), list(q)])
+        if len(full_path) >= 2:
+            path_data.append({"path": full_path, "name": label, "color": color + [200]})
+
+    if not all_points:
+        return
+
+    layers = [
+        pdk.Layer(
+            "PathLayer",
+            data=path_data,
+            get_path="path",
+            get_color="color",
+            width_min_pixels=4,
+        ),
+        pdk.Layer(
+            "ScatterplotLayer",
+            data=point_data,
+            get_position="position",
+            get_fill_color="color",
+            get_radius=300,
+            radius_min_pixels=10,
+            radius_max_pixels=18,
+        ),
+        pdk.Layer(
+            "TextLayer",
+            data=text_data,
+            get_position="position",
+            get_text="label",
+            get_size=14,
+            get_color=[255, 255, 255, 255],
+            character_set="auto",
+        ),
+    ]
     deck = pdk.Deck(
-        layers=[path_layer, point_layer],
-        initial_view_state=view_state,
+        layers=layers,
+        initial_view_state=_fit_view_state(all_points),
         map_style="mapbox://styles/mapbox/streets-v12",
         api_keys={"mapbox": token},
         tooltip={"text": "{name}"},
@@ -813,7 +1038,7 @@ def main() -> None:
             trip = _ensure_default_trip(client)
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
-        _render_plan_route_map(trip)
+        _render_day_spots_map(client, trip)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
             trip = _ensure_default_trip(client)
