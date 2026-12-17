@@ -14,12 +14,15 @@ from backend.schemas import (
     DateCandidateUpsert,
     DatePatternResponse,
     DaySummary,
+    FlightSearchRequest,
+    FlightSearchResponse,
     TripCreate,
     TripRecommendationResponse,
     TripResponse,
     TripUpdate,
 )
 from backend.services.date_search import generate_date_patterns, merge_and_rank_patterns
+from backend.services.flight_search import search_flights_serpapi
 from backend.services.recommendations import build_trip_recommendations
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
@@ -165,6 +168,11 @@ def update_trip(trip_id: int, payload: TripUpdate):
                 else existing.get("status", "計画中")
             ),
             "header_photo_id": header_photo_id,
+            "estimated_flight_price": (
+                payload.estimated_flight_price
+                if payload.estimated_flight_price is not None
+                else existing.get("estimated_flight_price")
+            ),
         },
     )
 
@@ -300,3 +308,27 @@ def get_trip_recommendations(trip_id: int):
         wish_items=wish_items,
         bookings=bookings,
     )
+
+
+@router.post("/{trip_id}/flight-search", response_model=FlightSearchResponse)
+def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    try:
+        result = search_flights_serpapi(
+            departure_id=payload.departure_id,
+            arrival_id=payload.arrival_id,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            nights=payload.nights,
+            adults=payload.adults,
+            flexible_nights=payload.flexible_nights,
+            max_candidates=payload.max_candidates,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if result.get("candidates"):
+        repo.save_flight_search(trip_id, result, result["searched_at"])
+    return result

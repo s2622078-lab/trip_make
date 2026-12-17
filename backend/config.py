@@ -76,3 +76,8 @@ def get_supabase_settings() -> SupabaseSettings:
         storage_bucket=bucket,
         app_public_url=public_url,
     )
+
+
+def get_serpapi_key() -> str:
+    """Return SerpApi API key from environment variables or Streamlit secrets."""
+    return _read_setting("SERPAPI_KEY")

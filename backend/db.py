@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS trips (
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
     header_photo_id INTEGER,
+    estimated_flight_price INTEGER,
+    flight_search_results TEXT,
+    flight_searched_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -169,6 +172,12 @@ def _migrate_trips_and_members(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
     if "header_photo_id" not in cols:
         conn.execute("ALTER TABLE trips ADD COLUMN header_photo_id INTEGER")
+    if "estimated_flight_price" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN estimated_flight_price INTEGER")
+    if "flight_search_results" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN flight_search_results TEXT")
+    if "flight_searched_at" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN flight_searched_at TEXT")
 
     rows = conn.execute(
         "SELECT id, share_id, share_code FROM trips"
