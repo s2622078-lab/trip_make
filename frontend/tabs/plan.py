@@ -562,29 +562,29 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             else (trip.get("destination") or "京都")
         )
 
+        st.markdown("**1. 検索対象 & 移動手段（即時切替）**")
+        tg1, tg2 = st.columns(2)
+        do_flights = tg1.checkbox(
+            "移動方法を検索する",
+            value=True,
+            key=f"fs_do_flights_{trip_id}",
+        )
+        do_hotels = tg2.checkbox(
+            "宿も一緒に検索する",
+            value=True,
+            key=f"fs_do_hotels_{trip_id}",
+        )
+
+        st.caption("対象の移動手段（飛行機 / それ以外を選択）")
+        tm1, tm2 = st.columns(2)
+        use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
+        use_other_transit = tm2.checkbox(
+            "それ以外（新幹線・電車・路線バス）",
+            value=True,
+            key=f"tm_other_{trip_id}",
+        )
+
         with st.form(f"flight_search_form_{trip_id}"):
-            st.markdown("**1. 検索対象 & チェックボックス条件**")
-            tg1, tg2 = st.columns(2)
-            do_flights = tg1.checkbox(
-                "移動方法を検索する",
-                value=True,
-                key=f"fs_do_flights_{trip_id}",
-            )
-            do_hotels = tg2.checkbox(
-                "宿も一緒に検索する",
-                value=True,
-                key=f"fs_do_hotels_{trip_id}",
-            )
-
-            st.caption("対象の移動手段（飛行機 / それ以外を選択）")
-            tm1, tm2 = st.columns(2)
-            use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
-            use_other_transit = tm2.checkbox(
-                "それ以外（新幹線・電車・路線バス）",
-                value=True,
-                key=f"tm_other_{trip_id}",
-            )
-
             st.caption("移動・航空券オプション（チェックボックス）")
             fo1, fo2, fo3 = st.columns(3)
             nonstop_only = fo1.checkbox(
