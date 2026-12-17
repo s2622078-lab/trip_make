@@ -12,13 +12,15 @@ from backend.schemas import CollageRequest, PhotoResponse, VisitedRegionInfo
 from backend.services.collage import generate_collage
 from backend.services.exif_geo import (
     PREFECTURE_BY_CODE,
+    convert_heic_to_jpeg,
     detect_prefecture,
     extract_exif_metadata,
 )
 
 router = APIRouter(tags=["photos"])
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
+HEIF_EXTENSIONS = {".heic", ".heif"}
 
 
 def _photo_row_to_response(
@@ -73,7 +75,7 @@ async def upload_photo(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported image format. Please upload JPG, PNG, or WEBP.",
+            detail="Unsupported image format. Please upload JPG, PNG, WEBP, or HEIC.",
         )
 
     raw_bytes = await file.read()
@@ -85,6 +87,19 @@ async def upload_photo(
         raise HTTPException(status_code=404, detail="Trip not found")
 
     exif = extract_exif_metadata(raw_bytes)
+    content_type = file.content_type or "image/jpeg"
+
+    if ext in HEIF_EXTENSIONS:
+        try:
+            raw_bytes, ext, content_type, orig_name = convert_heic_to_jpeg(
+                raw_bytes, orig_name
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"HEIC画像のJPEG変換に失敗しました: {exc}",
+            ) from exc
+
     detected = detect_prefecture(exif["latitude"], exif["longitude"])
     detected_code = detected[0] if detected else None
 
@@ -93,7 +108,7 @@ async def upload_photo(
         day_number=day_number,
         orig_name=orig_name,
         ext=ext,
-        content_type=file.content_type or "image/jpeg",
+        content_type=content_type,
         raw_bytes=raw_bytes,
         exif=exif,
         detected_code=detected_code,

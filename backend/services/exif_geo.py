@@ -4,9 +4,38 @@ from __future__ import annotations
 
 import math
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageOps
+
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    HEIF_SUPPORTED = True
+except ImportError:  # pragma: no cover
+    HEIF_SUPPORTED = False
+
+
+def convert_heic_to_jpeg(
+    raw_bytes: bytes, orig_name: str, *, quality: int = 90
+) -> tuple[bytes, str, str, str]:
+    """Convert HEIC/HEIF image bytes to JPEG while preserving orientation and EXIF."""
+    if not HEIF_SUPPORTED:
+        raise ValueError("HEIC変換ライブラリ (pillow-heif) が利用できません。")
+    with Image.open(BytesIO(raw_bytes)) as img:
+        exif_bytes = img.info.get("exif")
+        transposed = ImageOps.exif_transpose(img)
+        if transposed.mode != "RGB":
+            transposed = transposed.convert("RGB")
+        out = BytesIO()
+        save_kwargs: dict[str, Any] = {"format": "JPEG", "quality": quality}
+        if exif_bytes:
+            save_kwargs["exif"] = exif_bytes
+        transposed.save(out, **save_kwargs)
+    stem = Path(orig_name).stem or "photo"
+    return out.getvalue(), ".jpg", "image/jpeg", f"{stem}.jpg"
 
 # All 47 Japanese prefectures with representative centroid and bounding box.
 JAPAN_PREFECTURES: list[dict[str, Any]] = [
