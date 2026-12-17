@@ -316,7 +316,7 @@ def _navigate_to(
     elif summary_trip_id is not None:
         st.session_state["summary_editing_trip_id"] = summary_trip_id
     _sync_query_params()
-    st.rerun()
+    st.rerun(scope="app")
 
 
 def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> None:
@@ -516,6 +516,8 @@ def main() -> None:
     info = client.storage_info()
     is_cloud_mode = info.get("storage_mode") == "supabase"
     st.session_state["_is_cloud_mode"] = is_cloud_mode
+    client.set_cloud_ttl(60.0 if is_cloud_mode else None)
+    client.sync_revisions()
 
     if "known_share_ids" not in st.session_state:
         initial_ids: list[str] = []
@@ -577,6 +579,14 @@ def main() -> None:
         _render_sidebar_home_button()
         if is_cloud_mode:
             st.caption("保存先: Supabaseクラウド同期")
+            if st.button(
+                "最新に更新",
+                key="sidebar_force_refresh_btn",
+                help="他のメンバーの最新変更をSupabaseから再読み込みします",
+                use_container_width=True,
+            ):
+                client.invalidate_all(keep_static=True)
+                st.rerun(scope="app")
             if info.get("has_local_sqlite"):
                 with st.expander("ローカルSQLiteをSupabaseへ同期", expanded=False):
                     st.caption(

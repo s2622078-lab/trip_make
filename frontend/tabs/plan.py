@@ -22,7 +22,6 @@ def _render_share_and_members_panel(
     trip_id = trip["id"]
     try:
         share_info = client.get_trip_share(trip_id)
-        comments = client.list_comments(trip_id)
     except ApiClientError as exc:
         st.error(str(exc))
         return
@@ -113,48 +112,64 @@ def _render_share_and_members_panel(
             st.code(share_info["share_summary_text"], language=None)
 
         st.divider()
-        st.markdown("#### グループメモ（相談ボード）")
-        if not comments:
-            st.caption("まだメモはありません。行きたいお店や集合時間などを気軽に書けます。")
-        else:
-            for c in comments:
-                cc1, cc2 = st.columns([4.2, 0.9])
-                cc1.markdown(f"**{c['author_name']}**（{c['created_at']}）: {c['body']}")
-                if cc2.button("削除", key=f"del_comment_{c['id']}", use_container_width=True):
-                    try:
-                        client.delete_comment(trip_id, c["id"])
-                        st.rerun()
-                    except ApiClientError as exc:
-                        st.error(str(exc))
-
         default_author = (
             st.session_state.get("current_member_name")
             or (members[0]["name"] if members else "")
             or "メンバー"
         )
-        with st.form(f"add_comment_form_{trip_id}", clear_on_submit=True):
-            fc1, fc2, fc3 = st.columns([1.2, 3.0, 0.9])
-            c_author = fc1.text_input(
-                "名前",
-                value=default_author,
-                key=f"comment_author_{trip_id}",
-            )
-            c_body = fc2.text_input(
-                "メモ内容",
-                placeholder="例: 2日目のランチはここどう？",
-                key=f"comment_body_{trip_id}",
-            )
-            submitted = fc3.form_submit_button("送信", type="primary", use_container_width=True)
-            if submitted:
-                if not c_author.strip() or not c_body.strip():
-                    st.warning("名前とメモ内容を入力してください。")
-                else:
-                    try:
-                        client.add_comment(trip_id, c_author.strip(), c_body.strip())
-                        st.session_state["current_member_name"] = c_author.strip()
-                        st.rerun()
-                    except ApiClientError as exc:
-                        st.error(str(exc))
+        _render_trip_comments_fragment(client, trip_id, default_author)
+
+
+@st.fragment
+def _render_trip_comments_fragment(
+    client: ApiClient,
+    trip_id: int,
+    default_author: str,
+) -> None:
+    """Partial-rerun fragment for group memos so posting/deleting reloads only comments."""
+    st.markdown("#### グループメモ（相談ボード）")
+    try:
+        comments = client.list_comments(trip_id)
+    except ApiClientError as exc:
+        st.error(str(exc))
+        return
+
+    if not comments:
+        st.caption("まだメモはありません。行きたいお店や集合時間などを気軽に書けます。")
+    else:
+        for c in comments:
+            cc1, cc2 = st.columns([4.2, 0.9])
+            cc1.markdown(f"**{c['author_name']}**（{c['created_at']}）: {c['body']}")
+            if cc2.button("削除", key=f"del_comment_{c['id']}", use_container_width=True):
+                try:
+                    client.delete_comment(trip_id, c["id"])
+                    st.rerun(scope="fragment")
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+    with st.form(f"add_comment_form_{trip_id}", clear_on_submit=True):
+        fc1, fc2, fc3 = st.columns([1.2, 3.0, 0.9])
+        c_author = fc1.text_input(
+            "名前",
+            value=default_author,
+            key=f"comment_author_{trip_id}",
+        )
+        c_body = fc2.text_input(
+            "メモ内容",
+            placeholder="例: 2日目のランチはここどう？",
+            key=f"comment_body_{trip_id}",
+        )
+        submitted = fc3.form_submit_button("送信", type="primary", use_container_width=True)
+        if submitted:
+            if not c_author.strip() or not c_body.strip():
+                st.warning("名前とメモ内容を入力してください。")
+            else:
+                try:
+                    client.add_comment(trip_id, c_author.strip(), c_body.strip())
+                    st.session_state["current_member_name"] = c_author.strip()
+                    st.rerun(scope="fragment")
+                except ApiClientError as exc:
+                    st.error(str(exc))
 
 
 def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> None:
