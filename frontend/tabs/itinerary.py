@@ -894,7 +894,7 @@ def _render_day_column(
         ):
             uploaded = st.file_uploader(
                 f"{day_num}日目の写真をアップロード",
-                type=["jpg", "jpeg", "png", "webp"],
+                type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                 accept_multiple_files=True,
                 key=f"day_upload_{trip_id}_{day_num}",
             )
