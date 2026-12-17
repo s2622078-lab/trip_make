@@ -478,3 +478,228 @@ def test_hotel_smoke_free_and_hotel_only_search(
         assert "全室禁煙リゾート" in rendered_md
         assert any(c.key == f"hs_smoke_free_{tid}" for c in at.checkbox)
         assert any(b.label == "宿のみ検索" for b in at.button)
+
+
+def test_multimodal_transit_routes_sorting_and_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services.transit_search import build_transit_routes
+
+    start = date.today() + timedelta(days=10)
+    end = start + timedelta(days=3)
+
+    # 1. Price cheapest first: 路線バス is cheapest for 東京 -> 京都
+    cheapest_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["飛行機", "新幹線", "電車", "路線バス"],
+        sort_by="cheapest",
+    )
+    assert [r["mode"] for r in cheapest_routes]
+    assert cheapest_routes[0]["estimated_cost"] <= cheapest_routes[-1]["estimated_cost"]
+    assert cheapest_routes[0]["mode"] == "路線バス"
+
+    # 2. Time fastest first: 新幹線 is fastest for 東京 -> 京都
+    fastest_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["飛行機", "新幹線", "電車", "路線バス"],
+        sort_by="fastest",
+    )
+    assert fastest_routes[0]["duration_minutes"] <= fastest_routes[-1]["duration_minutes"]
+    assert fastest_routes[0]["mode"] == "新幹線"
+
+    # 3. Priority mode first: 電車 prioritized when preferred_mode="電車"
+    priority_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["新幹線", "電車", "路線バス"],
+        sort_by="priority",
+        preferred_mode="電車",
+    )
+    assert priority_routes[0]["mode"] == "電車"
+
+    # 4. API & UI integration without calling SerpApi (新幹線/電車/路線バス only)
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    init_db()
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "京都移動テスト",
+                "origin": "東京",
+                "destination": "京都",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 2,
+                "budget": 60000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        def _fail_if_serpapi(**kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("SerpApi must not be called when 飛行機 is unchecked")
+
+        monkeypatch.setattr("backend.routers.trips.search_flights_serpapi", _fail_if_serpapi)
+        resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+                "preferred_transport": "新幹線",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["best_transit_route"]["mode"] == "新幹線"
+        assert {r["mode"] for r in data["transit_routes"]} == {"新幹線", "電車", "路線バス"}
+
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        rendered_md = "\n".join(m.value for m in at.markdown)
+        assert "最適な移動経路" in rendered_md
+        assert "移動方法 比較一覧" in rendered_md
+        assert any(c.key == f"tm_plane_{tid}" for c in at.checkbox)
+        assert any(c.key == f"tm_other_{tid}" for c in at.checkbox)
+
+        # Also verify Flight vs Other side-by-side comparison renders when both are present
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": kwargs["departure_id"],
+                "arrival_id": kwargs["arrival_id"],
+                "adults": 1,
+                "total_patterns": 1,
+                "compared_patterns": 1,
+                "candidates": [
+                    {
+                        "outbound_date": start.isoformat(),
+                        "return_date": (start + timedelta(days=2)).isoformat(),
+                        "nights": 2,
+                        "lowest_price": 22000,
+                        "price_level": "typical",
+                        "typical_price_range": [20000, 30000],
+                        "airline": "ANA",
+                        "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                    }
+                ],
+                "cheapest": {
+                    "outbound_date": start.isoformat(),
+                    "return_date": (start + timedelta(days=2)).isoformat(),
+                    "nights": 2,
+                    "lowest_price": 22000,
+                    "price_level": "typical",
+                    "typical_price_range": [20000, 30000],
+                    "airline": "ANA",
+                    "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                },
+                "searched_at": "2026-12-17T19:30+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": None,
+            },
+        )
+        both_resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "NRT",
+                "arrival_id": "KIX",
+                "transit_origin": "新宿",
+                "transit_destination": "新大阪",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["飛行機", "新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+            },
+        )
+        assert both_resp.status_code == 200
+        both_data = both_resp.json()
+        assert both_data["departure_id"] == "NRT"
+        assert both_data["arrival_id"] == "KIX"
+        assert both_data["transit_origin"] == "新宿"
+        assert both_data["transit_destination"] == "新大阪"
+        plane_rt = next(r for r in both_data["transit_routes"] if r["mode"] == "飛行機")
+        shinkansen_rt = next(r for r in both_data["transit_routes"] if r["mode"] == "新幹線")
+        assert "NRT" in plane_rt["route_summary"] and "KIX" in plane_rt["route_summary"]
+        assert "新宿" in shinkansen_rt["route_summary"] and "新大阪" in shinkansen_rt["route_summary"]
+
+        at2 = AppTest.from_file(APP_PATH, default_timeout=15)
+        at2.run()
+        at2.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at2.button(key="home_go_plan_btn").click().run()
+        assert not at2.exception
+        assert any(t.key == f"ts_orig_{tid}" for t in at2.text_input)
+        assert any(t.key == f"ts_dest_{tid}" for t in at2.text_input)
+        rendered_md2 = "\n".join(m.value for m in at2.markdown)
+        assert "飛行機 vs それ以外（所要時間・金額比較）" in rendered_md2
+
+        at2.button(key=f"apply_best_transit_{tid}").click().run()
+        assert not at2.exception
+        bookings = tc.get(f"/api/trips/{tid}/bookings").json()
+        assert any(b["type"] == "新幹線" for b in bookings)
+
+        # Even if SerpApi fails (e.g. missing SERPAPI_KEY), ground transit routes are still saved & shown
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "adults": 1,
+                "total_patterns": 1,
+                "compared_patterns": 1,
+                "candidates": [],
+                "cheapest": None,
+                "searched_at": "2026-12-17T20:05+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": "SERPAPI_KEY が未設定です",
+            },
+        )
+        fail_flight_resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "transit_origin": "東京駅",
+                "transit_destination": "京都駅",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["飛行機", "新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+            },
+        )
+        assert fail_flight_resp.status_code == 200
+        saved_after_fail = tc.get(f"/api/trips/{tid}").json()
+        assert saved_after_fail["flight_search_results"]["transit_origin"] == "東京駅"
+        assert saved_after_fail["flight_search_results"]["transit_destination"] == "京都駅"
+        assert any(
+            r["mode"] == "新幹線"
+            for r in saved_after_fail["flight_search_results"]["transit_routes"]
+        )

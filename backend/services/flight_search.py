@@ -240,7 +240,7 @@ def search_flights_serpapi(
             "cheapest": None,
             "searched_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes"),
             "fallback_url": fallback_url,
-            "error": "SERPAPI_KEY が未設定です（.streamlit/secrets.toml または環境変数に設定してください）。",
+            "error": "SERPAPI_KEY が未設定です（Streamlit Community Cloud の Secrets または環境変数に設定してください）。",
         }
 
     candidates: list[dict[str, Any]] = []
@@ -388,7 +388,7 @@ def search_hotels_serpapi(
             "cheapest": None,
             "searched_at": searched_at,
             "fallback_url": fallback_url,
-            "error": "SERPAPI_KEY が未設定です（.streamlit/secrets.toml または環境変数に設定してください）。",
+            "error": "SERPAPI_KEY が未設定です（Streamlit Community Cloud の Secrets または環境変数に設定してください）。",
         }
 
     params: dict[str, str] = {
