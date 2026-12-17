@@ -267,9 +267,9 @@ def _render_plan_route_map(trip: dict[str, Any]) -> None:
     st.divider()
     st.subheader("移動ルートマップ（Mapbox）")
 
-    token = st.secrets.get("MAPBOX_API_KEY", "")
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
     if not token:
-        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
+        st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
         return
 
     fs = trip.get("flight_search_results") if isinstance(trip.get("flight_search_results"), dict) else {}
@@ -332,11 +332,11 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     st.subheader("日別 行きたい場所マップ")
     st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
 
-    token = st.secrets.get("MAPBOX_API_KEY", "")
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
     if not token:
-        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
+        st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
         return
-    google_key = st.secrets.get("GOOGLE_MAPS_API_KEY", "")
+    google_key = (st.secrets.get("GOOGLE_MAPS_API_KEY", "") or os.environ.get("GOOGLE_MAPS_API_KEY", "")).strip()
 
     try:
         wish_items = client.list_wish_items(trip["id"])
