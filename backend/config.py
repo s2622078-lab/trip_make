@@ -33,17 +33,16 @@ def _read_setting(key: str, default: str = "") -> str:
     if env_val is not None and env_val.strip():
         return env_val.strip()
 
-    try:
-        if "streamlit" in sys.modules:
-            import streamlit as st
-            from streamlit.runtime.scriptrunner import get_script_run_ctx
+    if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            if "streamlit" in sys.modules:
+                import streamlit as st
 
-            if get_script_run_ctx() is not None:
                 val = st.secrets.get(key, "")
                 if val is not None and str(val).strip():
                     return str(val).strip()
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     return default
 
@@ -75,3 +74,8 @@ def get_supabase_settings() -> SupabaseSettings:
         storage_bucket=bucket,
         app_public_url=public_url,
     )
+
+
+def get_serpapi_key() -> str:
+    """Return SerpApi API key from environment variables or Streamlit secrets."""
+    return _read_setting("SERPAPI_KEY")

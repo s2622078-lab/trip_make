@@ -2,32 +2,63 @@
 
 from __future__ import annotations
 
+import base64
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Callable
 
 import streamlit as st
 import streamlit.components.v1 as components
 
+from backend.services.collage import (
+    DEFAULT_NEWSPAPER_BODY,
+    DEFAULT_NEWSPAPER_CAPTION_FIRST,
+    DEFAULT_NEWSPAPER_CAPTION_SUB,
+    DEFAULT_NEWSPAPER_FOOTER,
+    DEFAULT_NEWSPAPER_HEADLINE,
+)
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
+from frontend.photo_viewer import render_fullscreen_photo_viewer, scroll_to_collage_anchor
 from frontend.tabs.dialogs import (
     open_delete_photos_dialog,
     open_delete_trip_dialog,
-    open_photo_preview_dialog,
 )
 
 TEMPLATE_OPTIONS = {
-    "grid": "グリッド（最大9枚・正方形）",
-    "polaroid": "ポラロイド風（最大4枚・縦長）",
-    "magazine": "マガジン風（1枚メイン＋最大3枚サブ）",
+    "poster": "王道ポスター型（カラーパレット）",
+    "gradient": "グラデーション・アート型",
+    "newspaper": "モダン新聞型・写真日記",
+    "black_grid": "黒枠シンプルグリッド",
 }
 
-THEME_OPTIONS = {
-    "cream": "クリーム",
-    "light": "ホワイト",
-    "dark": "ダーク",
+BORDER_SIZE_OPTIONS = {
+    "thin": "細め (8px)",
+    "medium": "標準 (18px)",
+    "thick": "太め (32px)",
 }
+
+
+def _default_numeric_date(trip: dict[str, Any]) -> str:
+    """Return numeric-only date string for minimal collage templates."""
+    start_str = trip.get("confirmed_start_date") or trip.get("start_window")
+    if not start_str:
+        return date.today().strftime("%Y.%m.%d")
+    try:
+        start_d = date.fromisoformat(str(start_str)[:10])
+    except ValueError:
+        return date.today().strftime("%Y.%m.%d")
+    if trip.get("confirmed_start_date") and int(trip.get("nights") or 0) > 0:
+        end_d = start_d + timedelta(days=int(trip["nights"]))
+        return f"{start_d.strftime('%Y.%m.%d')} - {end_d.strftime('%m.%d')}"
+    return start_d.strftime("%Y.%m.%d")
+
+
+def _photo_data_uri(img_bytes: bytes, filename: str) -> str:
+    lower = filename.lower()
+    mime = "image/png" if lower.endswith(".png") else ("image/webp" if lower.endswith(".webp") else "image/jpeg")
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    return f"data:{mime};base64,{b64}"
 
 
 def format_trip_short_date(trip: dict[str, Any]) -> str:
@@ -229,8 +260,8 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             key=f"sum_up_day_{trip_id}",
         )
         files = c2.file_uploader(
-            "写真を選択（JPG / PNG / WEBP）",
-            type=["jpg", "jpeg", "png", "webp"],
+            "写真を選択（JPG / PNG / WEBP / HEIC）",
+            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
             accept_multiple_files=True,
             key=f"sum_uploader_{trip_id}",
         )
@@ -327,6 +358,56 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
         selected_photo_ids = [
             ph["id"] for ph in photos if st.session_state.get(f"sel_photo_{ph['id']}", False)
         ]
+
+        # Precompute photo metadata and data URIs so the fullscreen viewer can run
+        # BEFORE any `sel_photo_{pid}` checkbox widgets are instantiated.
+        prepared_photos: list[dict[str, Any]] = []
+        viewer_photos: list[dict[str, Any]] = []
+        for idx, ph in enumerate(photos):
+            pid = ph["id"]
+            img_bytes = client.fetch_photo_bytes(ph["image_url"])
+            data_uri = _photo_data_uri(img_bytes, ph.get("original_filename") or "")
+            day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
+            loc_lbl = ph["detected_region_name"] or "位置情報なし"
+            prepared_photos.append(
+                {
+                    "photo": ph,
+                    "idx": idx,
+                    "pid": pid,
+                    "data_uri": data_uri,
+                    "day_lbl": day_lbl,
+                    "loc_lbl": loc_lbl,
+                }
+            )
+            viewer_photos.append(
+                {
+                    "id": pid,
+                    "src": data_uri,
+                    "filename": ph["original_filename"],
+                    "meta": f"{day_lbl} | {loc_lbl}",
+                }
+            )
+
+        if st.session_state.get(f"photo_viewer_open_{trip_id}", False):
+            action = render_fullscreen_photo_viewer(
+                trip_id=trip_id,
+                photos_payload=viewer_photos,
+                initial_index=st.session_state.get(f"photo_viewer_index_{trip_id}", 0),
+                selected_ids=selected_photo_ids,
+                open_nonce=st.session_state.get(f"photo_viewer_nonce_{trip_id}", 0),
+            )
+            if action is not None:
+                new_selected = {int(v) for v in action.get("selected_ids", [])}
+                for ph in photos:
+                    st.session_state[f"sel_photo_{ph['id']}"] = ph["id"] in new_selected
+                st.session_state[f"photo_viewer_open_{trip_id}"] = False
+                if action.get("type") == "create_collage" and new_selected:
+                    st.session_state[f"col_photos_{trip_id}"] = [
+                        ph["id"] for ph in photos if ph["id"] in new_selected
+                    ]
+                    st.session_state[f"scroll_to_collage_{trip_id}"] = True
+                st.rerun()
+
         ph_h1, ph_h2, ph_h3 = st.columns([2.2, 1.4, 1.2])
         ph_h1.markdown(f"**アップロード済み写真（{len(photos)}枚）**")
         if ph_h2.button(
@@ -345,36 +426,63 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
 
         cols = st.columns(4)
         photo_btn_css: list[str] = []
-        for idx, ph in enumerate(photos):
+        for item in prepared_photos:
+            ph = item["photo"]
+            idx = item["idx"]
+            pid = item["pid"]
+            data_uri = item["data_uri"]
+            day_lbl = item["day_lbl"]
+            loc_lbl = item["loc_lbl"]
             with cols[idx % 4]:
-                is_header = ph["id"] == current_header_id
-                with st.container(border=True, key=f"summary_photo_card_{ph['id']}"):
+                is_header = pid == current_header_id
+                is_selected = bool(st.session_state.get(f"sel_photo_{pid}", False))
+
+                with st.container(border=True, key=f"summary_photo_card_{pid}"):
                     top_l, top_r = st.columns([1.0, 1.8])
-                    top_l.checkbox("選択", key=f"sel_photo_{ph['id']}")
+                    top_l.checkbox("選択", key=f"sel_photo_{pid}")
+                    badges: list[str] = []
+                    if is_selected:
+                        badges.append(
+                            "<span style='background:#DBEAFE;color:#1D4ED8;"
+                            "border:1px solid #93C5FD;border-radius:999px;"
+                            "padding:2px 8px;font-size:11px;font-weight:700;'>"
+                            "✓ 選択中</span>"
+                        )
                     if is_header:
-                        top_r.markdown(
-                            "<div style='text-align:right;margin-top:4px;'>"
+                        badges.append(
                             "<span style='background:#DCFCE7;color:#15803D;"
                             "border:1px solid #86EFAC;border-radius:999px;"
-                            "padding:2px 9px;font-size:12px;font-weight:700;'>"
-                            "✓ ヘッダー選択済み</span></div>",
+                            "padding:2px 8px;font-size:11px;font-weight:700;'>"
+                            "✓ ヘッダー選択済み</span>"
+                        )
+                    if badges:
+                        top_r.markdown(
+                            "<div style='display:flex;flex-wrap:wrap;justify-content:flex-end;"
+                            f"gap:4px;margin-top:4px;'>{''.join(badges)}</div>",
                             unsafe_allow_html=True,
                         )
-                    img_bytes = client.fetch_photo_bytes(ph["image_url"])
-                    import base64
-                    b64 = base64.b64encode(img_bytes).decode("ascii")
-                    pid = ph["id"]
-                    card_border_css = (
-                        f"""
+
+                    if is_selected:
+                        card_border_css = f"""
+                        .st-key-summary_photo_card_{pid} {{
+                          border: 2.5px solid #2563EB !important;
+                          background-color: #EFF6FF !important;
+                          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.14) !important;
+                        }}
+                        """
+                        img_border = "3px solid #2563EB"
+                    elif is_header:
+                        card_border_css = f"""
                         .st-key-summary_photo_card_{pid} {{
                           border: 2px solid #0F766E !important;
                           background-color: #F0FDF4 !important;
                         }}
                         """
-                        if is_header
-                        else ""
-                    )
-                    img_border = "3px solid #0F766E" if is_header else "1px solid #E2E8F0"
+                        img_border = "3px solid #0F766E"
+                    else:
+                        card_border_css = ""
+                        img_border = "1px solid #E2E8F0"
+
                     photo_btn_css.append(
                         f"""
                         {card_border_css}
@@ -385,7 +493,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                           padding: 0 !important;
                           border-radius: 8px !important;
                           border: {img_border} !important;
-                          background-image: url("data:image/jpeg;base64,{b64}") !important;
+                          background-image: url("{data_uri}") !important;
                           background-size: cover !important;
                           background-position: center !important;
                           background-color: transparent !important;
@@ -396,14 +504,17 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                         """
                     )
                     if st.button(" ", key=f"summary_zoom_photo_{pid}", use_container_width=True):
-                        open_photo_preview_dialog(client, ph)
-                    day_lbl = f"{ph['day_number']}日目" if ph["day_number"] else "日付未設定"
-                    loc_lbl = ph["detected_region_name"] or "位置情報なし"
+                        st.session_state[f"photo_viewer_open_{trip_id}"] = True
+                        st.session_state[f"photo_viewer_index_{trip_id}"] = idx
+                        st.session_state[f"photo_viewer_nonce_{trip_id}"] = (
+                            st.session_state.get(f"photo_viewer_nonce_{trip_id}", 0) + 1
+                        )
+                        st.rerun()
                     st.caption(f"{ph['original_filename']}\n{day_lbl} | {loc_lbl}")
                     if is_header:
                         if st.button(
                             "選択済み（解除）",
-                            key=f"clear_header_photo_{ph['id']}",
+                            key=f"clear_header_photo_{pid}",
                             type="primary",
                             use_container_width=True,
                         ):
@@ -415,23 +526,72 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     else:
                         if st.button(
                             "ヘッダーに設定",
-                            key=f"set_header_photo_{ph['id']}",
+                            key=f"set_header_photo_{pid}",
                             use_container_width=True,
                         ):
                             try:
-                                client.update_trip(trip_id, {"header_photo_id": ph["id"]})
+                                client.update_trip(trip_id, {"header_photo_id": pid})
                                 st.rerun()
                             except ApiClientError as exc:
                                 st.error(str(exc))
-                    if st.button("削除", key=f"del_photo_{ph['id']}", use_container_width=True):
-                        client.delete_photo(ph["id"])
-                        st.session_state.pop(f"sel_photo_{ph['id']}", None)
+                    if st.button("削除", key=f"del_photo_{pid}", use_container_width=True):
+                        client.delete_photo(pid)
+                        st.session_state.pop(f"sel_photo_{pid}", None)
+                        st.session_state[f"photo_viewer_open_{trip_id}"] = False
                         st.rerun()
         if photo_btn_css:
             st.markdown(f"<style>{''.join(photo_btn_css)}</style>", unsafe_allow_html=True)
 
+        # Sticky footer bar for photo selection -> collage flow
+        selected_photo_ids = [
+            ph["id"] for ph in photos if st.session_state.get(f"sel_photo_{ph['id']}", False)
+        ]
+        st.markdown(
+            f"""
+            <style>
+              .st-key-gallery_sticky_footer_{trip_id} {{
+                position: sticky;
+                bottom: 12px;
+                z-index: 90;
+                background: rgba(255, 255, 255, 0.94);
+                backdrop-filter: blur(10px);
+                border: 1px solid #CBD5E1;
+                border-radius: 14px;
+                padding: 10px 16px;
+                box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+                margin-top: 8px;
+              }}
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.container(key=f"gallery_sticky_footer_{trip_id}"):
+            gf_l, gf_r = st.columns([2.6, 1.4])
+            with gf_l:
+                st.markdown(f"**選択中: {len(selected_photo_ids)}枚**")
+                if not selected_photo_ids:
+                    st.caption("写真をタップして拡大表示・選択できます。")
+            with gf_r:
+                if st.button(
+                    f"コラージュを作成（{len(selected_photo_ids)}枚）"
+                    if selected_photo_ids
+                    else "コラージュを作成",
+                    key=f"gallery_create_collage_btn_{trip_id}",
+                    type="primary",
+                    disabled=not selected_photo_ids,
+                    use_container_width=True,
+                ):
+                    st.session_state[f"col_photos_{trip_id}"] = list(selected_photo_ids)
+                    st.session_state[f"scroll_to_collage_{trip_id}"] = True
+                    st.rerun()
+
     st.divider()
+    st.markdown(f'<div id="collage-section-{trip_id}"></div>', unsafe_allow_html=True)
     st.subheader("2. SNS用コラージュ自動生成")
+    if st.session_state.pop(f"scroll_to_collage_{trip_id}", False):
+        scroll_nonce = st.session_state.get(f"scroll_collage_nonce_{trip_id}", 0) + 1
+        st.session_state[f"scroll_collage_nonce_{trip_id}"] = scroll_nonce
+        scroll_to_collage_anchor(trip_id, nonce=scroll_nonce)
     if not photos:
         st.caption("写真を1枚以上アップロードするとコラージュを生成できます。")
     else:
@@ -441,23 +601,21 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             for p in photos
         }
         default_ids = [p["id"] for p in photos[:9]]
+        col_key = f"col_photos_{trip_id}"
+        if col_key not in st.session_state:
+            st.session_state[col_key] = default_ids
+        else:
+            st.session_state[col_key] = [
+                pid for pid in st.session_state[col_key] if pid in photo_labels
+            ]
 
-        c1, c2 = st.columns([2, 1])
+        c1, c2 = st.columns([1.4, 1.0])
         with c1:
             selected_ids = st.multiselect(
                 "使う写真を選択",
                 options=list(photo_labels.keys()),
-                default=default_ids,
                 format_func=lambda pid: photo_labels[pid],
-                key=f"col_photos_{trip_id}",
-            )
-            col_title = st.text_input(
-                "コラージュタイトル", value=trip["title"], key=f"col_title_{trip_id}"
-            )
-            col_sub = st.text_input(
-                "サブタイトル",
-                value=trip["destination"] or "",
-                key=f"col_sub_{trip_id}",
+                key=col_key,
             )
         with c2:
             template = st.selectbox(
@@ -466,30 +624,105 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                 format_func=lambda k: TEMPLATE_OPTIONS[k],
                 key=f"col_tpl_{trip_id}",
             )
-            theme = st.selectbox(
-                "カラーテーマ",
-                options=list(THEME_OPTIONS.keys()),
-                format_func=lambda k: THEME_OPTIONS[k],
-                key=f"col_theme_{trip_id}",
+
+        default_date = _default_numeric_date(trip)
+        news_date = default_date
+        headline = ""
+        article_body = ""
+        footer_memo = ""
+        photo_captions: list[str] = []
+        border_size = "medium"
+
+        if template in ("poster", "gradient"):
+            st.caption(f"自動配置される日付（数字のみ）: {default_date}")
+        elif template == "newspaper":
+            news_today = date.today().strftime("%Y.%m.%d")
+            n_col1, n_col2 = st.columns([1, 2])
+            with n_col1:
+                news_date = st.text_input(
+                    "日付",
+                    value=news_today,
+                    key=f"col_news_date_{trip_id}",
+                )
+            with n_col2:
+                headline = st.text_input(
+                    "大見出し",
+                    value=DEFAULT_NEWSPAPER_HEADLINE,
+                    placeholder="例：年末年始大お友達ツアー",
+                    key=f"col_headline_{trip_id}",
+                )
+            article_body = st.text_area(
+                "本文（メイン記事）",
+                value=DEFAULT_NEWSPAPER_BODY,
+                height=110,
+                placeholder="リード文や旅のエピソードを入力してください（未入力時は仮テキストが入ります）",
+                key=f"col_body_{trip_id}",
             )
+            footer_memo = st.text_input(
+                "旅メモ / フッター情報",
+                value=DEFAULT_NEWSPAPER_FOOTER,
+                placeholder="例：本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策",
+                key=f"col_footer_{trip_id}",
+            )
+            if selected_ids:
+                with st.expander("各写真のキャプション（最大5枚）", expanded=True):
+                    for idx_p, pid in enumerate(selected_ids[:5], start=1):
+                        default_cap = (
+                            DEFAULT_NEWSPAPER_CAPTION_FIRST
+                            if idx_p == 1
+                            else DEFAULT_NEWSPAPER_CAPTION_SUB
+                        )
+                        cap_val = st.text_input(
+                            f"写真{idx_p}（{photo_labels[pid]}）",
+                            value=default_cap,
+                            key=f"col_news_cap_{trip_id}_{idx_p}_{pid}",
+                        )
+                        photo_captions.append(cap_val)
+        elif template == "black_grid":
+            border_size = st.radio(
+                "枠線の太さ",
+                options=list(BORDER_SIZE_OPTIONS.keys()),
+                format_func=lambda k: BORDER_SIZE_OPTIONS[k],
+                index=1,
+                horizontal=True,
+                key=f"col_border_{trip_id}",
+            )
+            st.caption("選択した写真の枚数に応じて、文字なしの均等な黒枠グリッドを作成します。")
+
+        def _build_collage_payload() -> dict[str, Any]:
+            if template == "newspaper":
+                return {
+                    "photo_ids": selected_ids,
+                    "template": template,
+                    "date_text": news_date,
+                    "headline": headline,
+                    "article_body": article_body,
+                    "photo_captions": photo_captions,
+                    "footer_memo": footer_memo,
+                }
+            if template == "black_grid":
+                return {
+                    "photo_ids": selected_ids,
+                    "template": template,
+                    "border_size": border_size,
+                }
+            return {
+                "photo_ids": selected_ids,
+                "template": template,
+                "date_text": default_date,
+            }
 
         collage_state_key = f"collage_png_{trip_id}"
+        collage_payload_key = f"collage_payload_{trip_id}"
         if st.button("コラージュ画像を生成", type="primary", key=f"gen_col_btn_{trip_id}"):
             if not selected_ids:
                 st.warning("少なくとも1枚の写真を選択してください。")
             else:
+                payload = _build_collage_payload()
                 try:
-                    png_bytes = client.create_collage(
-                        trip_id,
-                        {
-                            "photo_ids": selected_ids,
-                            "template": template,
-                            "theme": theme,
-                            "title": col_title,
-                            "subtitle": col_sub,
-                        },
-                    )
+                    png_bytes = client.create_collage(trip_id, payload)
                     st.session_state[collage_state_key] = png_bytes
+                    st.session_state[collage_payload_key] = payload
                 except ApiClientError as exc:
                     st.error(str(exc))
 
@@ -499,15 +732,159 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                 caption="生成されたコラージュプレビュー",
                 width=460,
             )
-            st.download_button(
+            act_l, act_r = st.columns([1.2, 1.2])
+            act_l.download_button(
                 "PNG画像をダウンロード",
                 data=st.session_state[collage_state_key],
                 file_name=f"collage_trip_{trip_id}.png",
                 mime="image/png",
+                use_container_width=True,
             )
+            if act_r.button(
+                "このコラージュを保存",
+                key=f"save_col_btn_{trip_id}",
+                type="primary",
+                use_container_width=True,
+            ):
+                save_payload = st.session_state.get(collage_payload_key) or _build_collage_payload()
+                try:
+                    client.save_collage(trip_id, save_payload)
+                    st.toast("コラージュを保存しました！")
+                    st.rerun()
+                except ApiClientError as exc:
+                    st.error(str(exc))
 
     st.divider()
-    st.subheader("3. 行った場所の白地図塗りつぶし（日本47都道府県）")
+    st.subheader("3. 作成済みコラージュ一覧")
+    try:
+        saved_collages = client.list_collages(trip_id)
+    except ApiClientError as exc:
+        st.error(str(exc))
+        saved_collages = []
+
+    if not saved_collages:
+        st.info("まだ作成されたコラージュはありません")
+    else:
+        prepared_collages: list[dict[str, Any]] = []
+        viewer_collages: list[dict[str, Any]] = []
+        for idx, col in enumerate(saved_collages):
+            cid = col["id"]
+            try:
+                c_bytes = client.fetch_photo_bytes(col["image_url"])
+            except ApiClientError:
+                c_bytes = b""
+            data_uri = _photo_data_uri(c_bytes, f"collage_{cid}.png") if c_bytes else ""
+            tpl_key = col.get("template", "poster")
+            tpl_lbl = TEMPLATE_OPTIONS.get(tpl_key, tpl_key)
+            theme_val = col.get("theme") or ""
+            thm_lbl = BORDER_SIZE_OPTIONS.get(theme_val, "") if tpl_key == "black_grid" else ""
+            created_lbl = (col.get("created_at") or "")[:16].replace("T", " ")
+            title_lbl = col.get("title") or trip["title"]
+            meta_lbl = " | ".join(p for p in (tpl_lbl, thm_lbl, created_lbl) if p)
+            prepared_collages.append(
+                {
+                    "collage": col,
+                    "idx": idx,
+                    "cid": cid,
+                    "bytes": c_bytes,
+                    "data_uri": data_uri,
+                    "title_lbl": title_lbl,
+                    "tpl_lbl": tpl_lbl,
+                    "thm_lbl": thm_lbl,
+                    "created_lbl": created_lbl,
+                }
+            )
+            if data_uri:
+                viewer_collages.append(
+                    {
+                        "id": cid,
+                        "src": data_uri,
+                        "filename": title_lbl,
+                        "meta": meta_lbl,
+                    }
+                )
+
+        if st.session_state.get(f"collage_viewer_open_{trip_id}", False) and viewer_collages:
+            c_action = render_fullscreen_photo_viewer(
+                trip_id=trip_id,
+                photos_payload=viewer_collages,
+                initial_index=st.session_state.get(f"collage_viewer_index_{trip_id}", 0),
+                selected_ids=[],
+                open_nonce=st.session_state.get(f"collage_viewer_nonce_{trip_id}", 0),
+                read_only=True,
+                viewer_id="collages",
+            )
+            if c_action is not None:
+                st.session_state[f"collage_viewer_open_{trip_id}"] = False
+                st.rerun()
+
+        c_cols = st.columns(3)
+        collage_btn_css: list[str] = []
+        for item in prepared_collages:
+            col = item["collage"]
+            cid = item["cid"]
+            idx = item["idx"]
+            c_bytes = item["bytes"]
+            data_uri = item["data_uri"]
+            with c_cols[idx % 3]:
+                with st.container(border=True, key=f"saved_collage_card_{cid}"):
+                    if data_uri:
+                        collage_btn_css.append(
+                            f"""
+                            .st-key-summary_zoom_collage_{cid} button {{
+                              width: 100% !important;
+                              height: 220px !important;
+                              min-height: 220px !important;
+                              padding: 0 !important;
+                              border-radius: 8px !important;
+                              border: 1px solid #E2E8F0 !important;
+                              background-image: url("{data_uri}") !important;
+                              background-size: contain !important;
+                              background-repeat: no-repeat !important;
+                              background-position: center !important;
+                              background-color: #F8FAFC !important;
+                            }}
+                            .st-key-summary_zoom_collage_{cid} button p {{
+                              display: none !important;
+                            }}
+                            """
+                        )
+                        if st.button(" ", key=f"summary_zoom_collage_{cid}", use_container_width=True):
+                            st.session_state[f"collage_viewer_open_{trip_id}"] = True
+                            st.session_state[f"collage_viewer_index_{trip_id}"] = idx
+                            st.session_state[f"collage_viewer_nonce_{trip_id}"] = (
+                                st.session_state.get(f"collage_viewer_nonce_{trip_id}", 0) + 1
+                            )
+                            st.rerun()
+                    st.markdown(f"**{item['title_lbl']}**")
+                    sub_line = " | ".join(
+                        p for p in (item["thm_lbl"], item["created_lbl"]) if p
+                    )
+                    st.caption(
+                        f"{item['tpl_lbl']}\n{sub_line}" if sub_line else item["tpl_lbl"]
+                    )
+                    if c_bytes:
+                        st.download_button(
+                            "ダウンロード",
+                            data=c_bytes,
+                            file_name=f"collage_trip_{trip_id}_{cid}.png",
+                            mime="image/png",
+                            key=f"dl_saved_collage_{cid}",
+                            use_container_width=True,
+                        )
+                    if st.button("削除", key=f"del_saved_collage_{cid}", use_container_width=True):
+                        try:
+                            client.delete_collage(cid, trip_id=trip_id)
+                            st.session_state[f"collage_viewer_open_{trip_id}"] = False
+                            st.toast("コラージュを削除しました。")
+                            st.rerun()
+                        except ApiClientError as exc:
+                            st.error(str(exc))
+        if collage_btn_css:
+            st.markdown(f"<style>{''.join(collage_btn_css)}</style>", unsafe_allow_html=True)
+
+    st.divider()
+    st.subheader("4. 行った場所の白地図塗りつぶし（日本47都道府県）")
 
     try:
         prefectures = client.list_prefectures()

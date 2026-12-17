@@ -156,7 +156,7 @@ def _render_booking_card_in_day(
             use_container_width=True,
         ):
             st.session_state[edit_flag_key] = not is_editing
-            st.rerun()
+            st.rerun(scope="fragment")
         if btn_c2.button(
             "削除",
             key=f"del_booking_day_{scope_key}_{bid}",
@@ -165,7 +165,7 @@ def _render_booking_card_in_day(
             try:
                 client.delete_booking(bid)
                 st.session_state.pop(edit_flag_key, None)
-                st.rerun()
+                st.rerun(scope="fragment")
             except ApiClientError as exc:
                 st.error(str(exc))
 
@@ -245,7 +245,7 @@ def _render_booking_card_in_day(
 
                 if cancelled:
                     st.session_state[edit_flag_key] = False
-                    st.rerun()
+                    st.rerun(scope="fragment")
 
                 if saved:
                     if not new_title.strip():
@@ -279,7 +279,7 @@ def _render_booking_card_in_day(
                                 f"meal_slot_sel_booking_{scope_key}_{bid}", None
                             )
                             st.toast("予約項目を更新しました。")
-                            st.rerun()
+                            st.rerun(scope="fragment")
                         except ApiClientError as exc:
                             st.error(str(exc))
 
@@ -388,7 +388,7 @@ def _render_wish_card_in_day(
             use_container_width=True,
         ):
             st.session_state[edit_flag_key] = not is_editing
-            st.rerun()
+            st.rerun(scope="fragment")
         if act2.button(
             "削除",
             key=f"del_wish_day_{current_day}_{wid}",
@@ -397,7 +397,7 @@ def _render_wish_card_in_day(
             try:
                 client.delete_wish_item(wid)
                 st.session_state.pop(edit_flag_key, None)
-                st.rerun()
+                st.rerun(scope="fragment")
             except ApiClientError as exc:
                 st.error(str(exc))
 
@@ -418,7 +418,7 @@ def _render_wish_card_in_day(
                     else {"assigned_day": target_day}
                 )
                 client.update_wish_item(wid, payload)
-                st.rerun()
+                st.rerun(scope="fragment")
             except ApiClientError as exc:
                 st.error(str(exc))
 
@@ -507,7 +507,7 @@ def _render_wish_card_in_day(
 
                 if cancelled:
                     st.session_state[edit_flag_key] = False
-                    st.rerun()
+                    st.rerun(scope="fragment")
 
                 if saved:
                     if not new_name.strip():
@@ -542,7 +542,7 @@ def _render_wish_card_in_day(
                                 f"spot_slot_sel_wish_{current_day}_{wid}", None
                             )
                             st.toast("日程項目を更新しました。")
-                            st.rerun()
+                            st.rerun(scope="fragment")
                         except ApiClientError as exc:
                             st.error(str(exc))
 
@@ -575,7 +575,7 @@ def _render_section_add_button_and_form(
             use_container_width=True,
         ):
             st.session_state[open_key] = True
-            st.rerun()
+            st.rerun(scope="fragment")
         return
 
     with st.container(border=True):
@@ -657,7 +657,7 @@ def _render_section_add_button_and_form(
 
             if cancelled:
                 st.session_state[open_key] = False
-                st.rerun()
+                st.rerun(scope="fragment")
 
             if submitted:
                 if not title_val.strip():
@@ -709,7 +709,7 @@ def _render_section_add_button_and_form(
                             )
                         st.session_state[open_key] = False
                         st.toast(f"{day_num}日目に「{title_val.strip()}」を追加しました。")
-                        st.rerun()
+                        st.rerun(scope="fragment")
                     except ApiClientError as exc:
                         st.error(str(exc))
 
@@ -884,7 +884,7 @@ def _render_day_column(
             ):
                 try:
                     client.update_wish_item(chosen_id, {"assigned_day": day_num})
-                    st.rerun()
+                    st.rerun(scope="fragment")
                 except ApiClientError as exc:
                     st.error(str(exc))
 
@@ -894,7 +894,7 @@ def _render_day_column(
         ):
             uploaded = st.file_uploader(
                 f"{day_num}日目の写真をアップロード",
-                type=["jpg", "jpeg", "png", "webp"],
+                type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
                 accept_multiple_files=True,
                 key=f"day_upload_{trip_id}_{day_num}",
             )
@@ -914,7 +914,7 @@ def _render_day_column(
                         st.toast(
                             f"Exifから「{reg['region_name']}」を白地図に記録しました！"
                         )
-                st.rerun()
+                st.rerun(scope="fragment")
 
             if day_photos:
                 p_cols = st.columns(2)
@@ -928,6 +928,7 @@ def _render_day_column(
                         )
 
 
+@st.fragment
 def render_itinerary_tab(
     client: ApiClient,
     trip: dict[str, Any],
@@ -1024,7 +1025,7 @@ def render_itinerary_tab(
                     "配置", key=f"tray_btn_{uw['id']}", use_container_width=True
                 ):
                     client.update_wish_item(uw["id"], {"assigned_day": sel_day})
-                    st.rerun()
+                    st.rerun(scope="fragment")
 
     if unassigned_bookings:
         with st.expander(
