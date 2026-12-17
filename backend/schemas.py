@@ -469,6 +469,7 @@ class FlightSearchRequest(BaseModel):
     search_hotels: bool = True
     hotel_query: str = ""
     hotel_free_cancellation: bool = False
+    hotel_smoke_free: bool = False
     hotel_amenities: list[int] = Field(default_factory=list)
     hotel_max_price: Optional[int] = Field(default=None, ge=0)
     hotel_min_rating: Optional[int] = Field(default=None, ge=7, le=9)

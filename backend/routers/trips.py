@@ -325,6 +325,10 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
             detail="航空券または宿の少なくとも一方を検索対象にしてください。",
         )
 
+    existing_saved = trip.get("flight_search_results")
+    if not isinstance(existing_saved, dict):
+        existing_saved = {}
+
     try:
         if payload.search_flights:
             result = search_flights_serpapi(
@@ -343,6 +347,10 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
                 max_price=payload.flight_max_price,
                 force_refresh=payload.force_refresh,
             )
+        elif existing_saved.get("candidates"):
+            # Preserve previously searched flight results when searching hotels only
+            result = dict(existing_saved)
+            result["error"] = None
         else:
             fallback_ret = min(
                 payload.end_date,
@@ -367,9 +375,9 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
                 "error": None,
             }
 
-        hotel_result = None
+        hotel_result = existing_saved.get("hotel_search") if not payload.search_hotels else None
         if payload.search_hotels:
-            ch = result.get("cheapest")
+            ch = result.get("cheapest") if payload.search_flights else None
             if ch:
                 check_in = date.fromisoformat(ch["outbound_date"])
                 check_out = date.fromisoformat(ch["return_date"])
@@ -388,6 +396,7 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
                 check_out_date=check_out,
                 adults=payload.adults,
                 free_cancellation=payload.hotel_free_cancellation,
+                smoke_free=payload.hotel_smoke_free,
                 amenities=payload.hotel_amenities,
                 max_price=payload.hotel_max_price,
                 min_rating=payload.hotel_min_rating,
@@ -401,9 +410,15 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    has_any = bool(result.get("candidates")) or bool(
-        hotel_result and hotel_result.get("properties")
+    has_any = bool(
+        (payload.search_flights and result.get("candidates"))
+        or (payload.search_hotels and hotel_result and hotel_result.get("properties"))
     )
     if has_any:
-        repo.save_flight_search(trip_id, result, result["searched_at"])
+        save_ts = (
+            (hotel_result or {}).get("searched_at")
+            if not payload.search_flights
+            else result.get("searched_at")
+        ) or result.get("searched_at") or ""
+        repo.save_flight_search(trip_id, result, save_ts)
     return result

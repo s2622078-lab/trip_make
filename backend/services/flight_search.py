@@ -334,6 +334,7 @@ def search_hotels_serpapi(
     check_out_date: date,
     adults: int = 1,
     free_cancellation: bool = False,
+    smoke_free: bool = False,
     amenities: list[int] | None = None,
     max_price: int | None = None,
     min_rating: int | None = None,
@@ -362,6 +363,7 @@ def search_hotels_serpapi(
         check_out_date.isoformat(),
         int(adults),
         bool(free_cancellation),
+        bool(smoke_free),
         tuple(clean_amenities),
         effective_max_price,
         min_rating,
@@ -425,9 +427,19 @@ def search_hotels_serpapi(
                 err_msg = str(data["error"])
             else:
                 raw_props = (data.get("properties") or []) if isinstance(data, dict) else []
-                for p in raw_props[:8]:
+                for p in raw_props:
                     if not isinstance(p, dict) or not p.get("name"):
                         continue
+                    raw_amenities = [str(a) for a in (p.get("amenities") or [])]
+                    if smoke_free:
+                        joined_txt = " ".join(
+                            [str(p.get("name") or ""), str(p.get("description") or ""), *raw_amenities]
+                        ).lower()
+                        if not any(
+                            kw in joined_txt
+                            for kw in ("smoke-free", "smoke free", "non-smoking", "nonsmoking", "禁煙")
+                        ):
+                            continue
                     rpn = p.get("rate_per_night") or {}
                     tot = p.get("total_rate") or {}
                     per_night = _parse_price_int(
@@ -455,10 +467,12 @@ def search_hotels_serpapi(
                             "reviews": p.get("reviews"),
                             "hotel_class": cls_int,
                             "free_cancellation": bool(p.get("free_cancellation")),
-                            "amenities": [str(a) for a in (p.get("amenities") or [])[:6]],
+                            "amenities": raw_amenities[:6],
                             "link": str(p.get("link") or fallback_url),
                         }
                     )
+                    if len(properties) >= 8:
+                        break
                 if not properties:
                     err_msg = "条件に合う宿が見つかりませんでした。"
     except httpx.TimeoutException:
