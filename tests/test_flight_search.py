@@ -373,3 +373,108 @@ def test_flight_options_and_conditional_hotel_search(
             b["type"] == "宿" and b["title"] == "那覇ビジネスホテル" and b["cost"] == 19500
             for b in bookings
         )
+
+
+def test_hotel_smoke_free_and_hotel_only_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_flight_cache()
+    start = date.today() + timedelta(days=12)
+    end = start + timedelta(days=3)
+
+    captured_params: list[dict[str, str]] = []
+
+    def hotel_handler(request: httpx.Request) -> httpx.Response:
+        captured_params.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "properties": [
+                    {
+                        "name": "喫煙可ホテル",
+                        "rate_per_night": {"extracted_lowest": 5000},
+                        "total_rate": {"extracted_lowest": 10000},
+                        "amenities": ["Free Wi-Fi", "Pool"],
+                        "link": "https://example.com/smoking",
+                    },
+                    {
+                        "name": "全室禁煙リゾート",
+                        "rate_per_night": {"extracted_lowest": 8000},
+                        "total_rate": {"extracted_lowest": 16000},
+                        "overall_rating": 4.6,
+                        "extracted_hotel_class": 4,
+                        "free_cancellation": True,
+                        "amenities": ["Smoke-free property", "Pool", "Air conditioning"],
+                        "link": "https://example.com/nonsmoking",
+                    },
+                ]
+            },
+        )
+
+    h_res = search_hotels_serpapi(
+        query="京都",
+        check_in_date=start,
+        check_out_date=start + timedelta(days=2),
+        adults=1,
+        smoke_free=True,
+        amenities=[4, 40],
+        api_key="test-key",
+        transport=httpx.MockTransport(hotel_handler),
+    )
+    assert h_res["error"] is None
+    assert [p["name"] for p in h_res["properties"]] == ["全室禁煙リゾート"]
+    assert captured_params[0]["amenities"] == "4,40"
+
+    # Hotel-only search via API must NOT call search_flights_serpapi
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SERPAPI_KEY", "dummy-key")
+    init_db()
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "京都宿のみテスト",
+                "origin": "東京",
+                "destination": "京都",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 2,
+                "budget": 50000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        def _fail_if_called(**kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("search_flights_serpapi must not be called in hotel-only mode")
+
+        monkeypatch.setattr("backend.routers.trips.search_flights_serpapi", _fail_if_called)
+        monkeypatch.setattr("backend.routers.trips.search_hotels_serpapi", lambda **kwargs: h_res)
+
+        resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": False,
+                "search_hotels": True,
+                "hotel_query": "京都",
+                "hotel_smoke_free": True,
+                "hotel_amenities": [4, 40],
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["candidates"] == []
+        assert body["hotel_search"]["properties"][0]["name"] == "全室禁煙リゾート"
+
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        rendered_md = "\n".join(m.value for m in at.markdown)
+        assert "全室禁煙リゾート" in rendered_md
+        assert any(c.key == f"hs_smoke_free_{tid}" for c in at.checkbox)
+        assert any(b.label == "宿のみ検索" for b in at.button)

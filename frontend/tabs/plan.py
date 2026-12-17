@@ -578,25 +578,52 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 value=False,
                 key=f"hs_free_cancel_{trip_id}",
             )
-            h_wifi = ho2.checkbox(
+            h_smoke_free = ho2.checkbox(
+                "禁煙",
+                value=False,
+                key=f"hs_smoke_free_{trip_id}",
+            )
+            h_wifi = ho3.checkbox(
                 "無料Wi-Fi",
                 value=False,
                 key=f"hs_wifi_{trip_id}",
             )
-            h_breakfast = ho3.checkbox(
+            h_breakfast = ho4.checkbox(
                 "朝食無料",
                 value=False,
                 key=f"hs_breakfast_{trip_id}",
             )
-            h_parking = ho4.checkbox(
+            h_parking = ho5.checkbox(
                 "無料駐車場",
                 value=False,
                 key=f"hs_parking_{trip_id}",
             )
-            h_spa = ho5.checkbox(
+
+            ho6, ho7, ho8, ho9, ho10 = st.columns(5)
+            h_spa = ho6.checkbox(
                 "スパ・温泉",
                 value=False,
                 key=f"hs_spa_{trip_id}",
+            )
+            h_pool = ho7.checkbox(
+                "プール",
+                value=False,
+                key=f"hs_pool_{trip_id}",
+            )
+            h_fitness = ho8.checkbox(
+                "フィットネス",
+                value=False,
+                key=f"hs_fitness_{trip_id}",
+            )
+            h_pet = ho9.checkbox(
+                "ペット可",
+                value=False,
+                key=f"hs_pet_{trip_id}",
+            )
+            h_ac = ho10.checkbox(
+                "エアコン完備",
+                value=False,
+                key=f"hs_ac_{trip_id}",
             )
 
             st.markdown("**2. 基本パラメータ & 詳細条件**")
@@ -739,24 +766,31 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             elif do_hotels:
                 st.caption("宿のみ検索（API消費: 1回）")
 
-            b_col1, b_col2 = st.columns([1.5, 1.5])
+            b_col1, b_col2, b_col3 = st.columns([1.3, 1.0, 1.1])
             run_search = b_col1.form_submit_button(
                 "最安日程・概算を検索",
                 type="primary",
                 use_container_width=True,
             )
-            force_refresh = b_col2.form_submit_button(
+            run_hotel_only = b_col2.form_submit_button(
+                "宿のみ検索",
+                use_container_width=True,
+            )
+            force_refresh = b_col3.form_submit_button(
                 "最新価格で再検索",
                 use_container_width=True,
                 disabled=not has_saved,
             )
 
-        if run_search or force_refresh:
-            if not do_flights and not do_hotels:
+        if run_search or run_hotel_only or force_refresh:
+            eff_do_flights = False if run_hotel_only else bool(do_flights)
+            eff_do_hotels = True if run_hotel_only else bool(do_hotels)
+
+            if not eff_do_flights and not eff_do_hotels:
                 st.error("「航空券を検索する」または「宿も一緒に検索する」の少なくとも1つにチェックを入れてください。")
-            elif do_flights and not preview_valid:
+            elif eff_do_flights and not preview_valid:
                 st.error("候補期間を希望泊数以上に設定してから検索してください。")
-            elif do_flights and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
+            elif eff_do_flights and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
                 st.error("出発空港・到着空港は3文字のアルファベット（IATAコード: 例 HND, CTS）で入力してください。")
             else:
                 amenities_ids: list[int] = []
@@ -768,6 +802,14 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     amenities_ids.append(1)
                 if h_spa:
                     amenities_ids.append(10)
+                if h_pool:
+                    amenities_ids.append(4)
+                if h_fitness:
+                    amenities_ids.append(7)
+                if h_pet:
+                    amenities_ids.append(19)
+                if h_ac:
+                    amenities_ids.append(40)
 
                 try:
                     res = client.search_flights(
@@ -782,15 +824,16 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "flexible_nights": bool(flex_in),
                             "max_candidates": int(max_cand),
                             "force_refresh": bool(force_refresh),
-                            "search_flights": bool(do_flights),
+                            "search_flights": eff_do_flights,
                             "nonstop_only": bool(nonstop_only),
                             "stops": None if nonstop_only else (stops_opts[stops_lbl] or None),
                             "carry_on_bags": bool(carry_on_bags),
                             "travel_class": travel_class_opts[travel_class_lbl],
                             "flight_max_price": int(flight_max_p) if flight_max_p > 0 else None,
-                            "search_hotels": bool(do_hotels),
+                            "search_hotels": eff_do_hotels,
                             "hotel_query": hotel_q.strip(),
                             "hotel_free_cancellation": bool(h_free_cancel),
+                            "hotel_smoke_free": bool(h_smoke_free),
                             "hotel_amenities": amenities_ids,
                             "hotel_max_price": int(hotel_max_p) if hotel_max_p > 0 else None,
                             "hotel_min_rating": rating_opts[rating_lbl],
@@ -798,8 +841,8 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "hotel_sort_by": sort_opts[sort_lbl],
                         },
                     )
-                    got_flights = bool(res.get("candidates"))
-                    got_hotels = bool((res.get("hotel_search") or {}).get("properties"))
+                    got_flights = eff_do_flights and bool(res.get("candidates"))
+                    got_hotels = eff_do_hotels and bool((res.get("hotel_search") or {}).get("properties"))
                     if got_flights or got_hotels:
                         st.session_state[f"fs_last_result_{trip_id}"] = res
                         st.session_state.pop(f"fs_error_{trip_id}", None)
