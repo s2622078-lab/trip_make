@@ -551,6 +551,16 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             if isinstance(saved_hotel_search, dict) and saved_hotel_search.get("query")
             else (trip.get("destination") or "東京")
         )
+        def_transit_orig = (
+            saved_results.get("transit_origin")
+            if isinstance(saved_results, dict) and saved_results.get("transit_origin")
+            else (trip.get("origin") or "東京")
+        )
+        def_transit_dest = (
+            saved_results.get("transit_destination")
+            if isinstance(saved_results, dict) and saved_results.get("transit_destination")
+            else (trip.get("destination") or "京都")
+        )
 
         with st.form(f"flight_search_form_{trip_id}"):
             st.markdown("**1. 検索対象 & チェックボックス条件**")
@@ -651,14 +661,14 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             st.markdown("**2. 基本パラメータ & 詳細条件**")
             fc1, fc2, fc3, fc4 = st.columns([1.0, 1.0, 1.0, 1.0])
             dep_code = fc1.text_input(
-                "出発空港 (IATA 3文字)",
+                "飛行機: 出発空港 (IATA 3文字)",
                 value=def_dep,
                 max_chars=3,
                 placeholder="例: HND",
                 key=f"fs_dep_{trip_id}",
             ).strip().upper()
             arr_code = fc2.text_input(
-                "到着空港 (IATA 3文字)",
+                "飛行機: 到着空港 (IATA 3文字)",
                 value=def_arr,
                 max_chars=3,
                 placeholder="例: CTS",
@@ -677,6 +687,20 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 max_value=9,
                 value=def_adults,
                 key=f"fs_adults_{trip_id}",
+            )
+
+            tc_o, tc_d = st.columns(2)
+            transit_orig = tc_o.text_input(
+                "それ以外（新幹線・電車・バス）: 出発地点",
+                value=def_transit_orig,
+                placeholder="例: 東京駅 / 新宿",
+                key=f"ts_orig_{trip_id}",
+            )
+            transit_dest = tc_d.text_input(
+                "それ以外（新幹線・電車・バス）: 到着地点",
+                value=def_transit_dest,
+                placeholder="例: 京都駅 / 博多",
+                key=f"ts_dest_{trip_id}",
             )
 
             dc1, dc2, dc3, dc4 = st.columns([1.1, 1.1, 1.1, 0.9])
@@ -876,6 +900,8 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "max_candidates": int(max_cand),
                             "force_refresh": bool(force_refresh),
                             "search_flights": eff_do_flights,
+                            "transit_origin": transit_orig.strip(),
+                            "transit_destination": transit_dest.strip(),
                             "transport_modes": selected_modes or ["飛行機", "新幹線", "電車", "路線バス"],
                             "transport_sort_by": t_sort_opts[t_sort_lbl],
                             "preferred_transport": None if pref_lbl == "指定なし" else pref_lbl,

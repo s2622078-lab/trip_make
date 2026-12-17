@@ -442,6 +442,8 @@ class FlightSearchRequest(BaseModel):
     force_refresh: bool = False
     # Flight & multi-modal transit options
     search_flights: bool = True
+    transit_origin: str = ""
+    transit_destination: str = ""
     transport_modes: list[str] = Field(
         default_factory=lambda: ["飛行機", "新幹線", "電車", "路線バス"]
     )
@@ -518,6 +520,8 @@ class TransitRouteResponse(BaseModel):
 class FlightSearchResponse(BaseModel):
     departure_id: str
     arrival_id: str
+    transit_origin: str = ""
+    transit_destination: str = ""
     adults: int
     total_patterns: int
     compared_patterns: int

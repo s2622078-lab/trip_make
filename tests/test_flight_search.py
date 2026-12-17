@@ -587,8 +587,8 @@ def test_multimodal_transit_routes_sorting_and_priority(
         monkeypatch.setattr(
             "backend.routers.trips.search_flights_serpapi",
             lambda **kwargs: {
-                "departure_id": "HND",
-                "arrival_id": "ITM",
+                "departure_id": kwargs["departure_id"],
+                "arrival_id": kwargs["arrival_id"],
                 "adults": 1,
                 "total_patterns": 1,
                 "compared_patterns": 1,
@@ -622,8 +622,10 @@ def test_multimodal_transit_routes_sorting_and_priority(
         both_resp = tc.post(
             f"/api/trips/{tid}/flight-search",
             json={
-                "departure_id": "HND",
-                "arrival_id": "ITM",
+                "departure_id": "NRT",
+                "arrival_id": "KIX",
+                "transit_origin": "新宿",
+                "transit_destination": "新大阪",
                 "start_date": start.isoformat(),
                 "end_date": end.isoformat(),
                 "nights": 2,
@@ -635,11 +637,23 @@ def test_multimodal_transit_routes_sorting_and_priority(
             },
         )
         assert both_resp.status_code == 200
+        both_data = both_resp.json()
+        assert both_data["departure_id"] == "NRT"
+        assert both_data["arrival_id"] == "KIX"
+        assert both_data["transit_origin"] == "新宿"
+        assert both_data["transit_destination"] == "新大阪"
+        plane_rt = next(r for r in both_data["transit_routes"] if r["mode"] == "飛行機")
+        shinkansen_rt = next(r for r in both_data["transit_routes"] if r["mode"] == "新幹線")
+        assert "NRT" in plane_rt["route_summary"] and "KIX" in plane_rt["route_summary"]
+        assert "新宿" in shinkansen_rt["route_summary"] and "新大阪" in shinkansen_rt["route_summary"]
+
         at2 = AppTest.from_file(APP_PATH, default_timeout=15)
         at2.run()
         at2.button(key=f"sidebar_trip_btn_{tid}").click().run()
         at2.button(key="home_go_plan_btn").click().run()
         assert not at2.exception
+        assert any(t.key == f"ts_orig_{tid}" for t in at2.text_input)
+        assert any(t.key == f"ts_dest_{tid}" for t in at2.text_input)
         rendered_md2 = "\n".join(m.value for m in at2.markdown)
         assert "飛行機 vs それ以外（所要時間・金額比較）" in rendered_md2
 

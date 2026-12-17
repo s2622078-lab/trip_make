@@ -382,6 +382,19 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
             }
 
         # Multi-modal transit route evaluation (飛行機 / 新幹線 / 電車 / 路線バス)
+        eff_transit_origin = (
+            payload.transit_origin.strip()
+            or (trip.get("origin") or "").strip()
+            or payload.departure_id.strip().upper()
+        )
+        eff_transit_dest = (
+            payload.transit_destination.strip()
+            or (trip.get("destination") or "").strip()
+            or payload.arrival_id.strip().upper()
+        )
+        result["transit_origin"] = eff_transit_origin
+        result["transit_destination"] = eff_transit_dest
+
         if payload.search_flights:
             ch_fl = result.get("cheapest")
             out_d = (
@@ -400,8 +413,8 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
             if ret_d <= out_d:
                 ret_d = out_d + timedelta(days=max(1, payload.nights))
             transit_routes = build_transit_routes(
-                origin=trip.get("origin") or payload.departure_id,
-                destination=trip.get("destination") or payload.arrival_id,
+                origin=eff_transit_origin,
+                destination=eff_transit_dest,
                 outbound_date=out_d,
                 return_date=ret_d,
                 nights=int(ch_fl["nights"]) if ch_fl else payload.nights,
