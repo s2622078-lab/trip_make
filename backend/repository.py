@@ -787,6 +787,36 @@ class SqliteRepository:
             ).fetchone()
             return dict(row)
 
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        fields: list[str] = []
+        values: list[Any] = []
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                val = data[col]
+                if col == "flight_search_results" and isinstance(val, (dict, list)):
+                    val = json.dumps(val, ensure_ascii=False)
+                fields.append(f"{col} = ?")
+                values.append(val)
+        with db_session() as conn:
+            if fields:
+                values.append(member_id)
+                conn.execute(
+                    f"UPDATE trip_members SET {', '.join(fields)} WHERE id = ?",
+                    tuple(values),
+                )
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (member_id,)
+            ).fetchone()
+            return dict(row)
+
     def delete_member(self, member_id: int) -> None:
         with db_session() as conn:
             conn.execute("DELETE FROM trip_members WHERE id = ?", (member_id,))
@@ -1476,6 +1506,35 @@ class SupabaseRepository:
             "trip_members",
             params={"id": f"eq.{member_id}"},
             json_body={"name": name, "role": role},
+            prefer="return=representation",
+        )
+        return rows[0]
+
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                payload[col] = data[col]
+        if not payload:
+            rows = self._rest(
+                "GET",
+                "trip_members",
+                params={"id": f"eq.{member_id}", "limit": "1"},
+            )
+            return rows[0]
+        rows = self._rest(
+            "PATCH",
+            "trip_members",
+            params={"id": f"eq.{member_id}"},
+            json_body=payload,
             prefer="return=representation",
         )
         return rows[0]

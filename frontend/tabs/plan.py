@@ -177,16 +177,29 @@ def _render_trip_comments_fragment(
                     st.error(str(exc))
 
 
-def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> None:
+def _render_trip_condition_editor(
+    client: ApiClient,
+    trip: dict[str, Any],
+    active_member: dict[str, Any] | None = None,
+) -> None:
     """計画画面の中で出発地・目的地・出発可能期間・泊数・予算を直接編集できるようにする."""
     trip_id = trip["id"]
+    member_key = active_member["id"] if active_member else "shared"
+    member_label = f"（{active_member['name']} の個人設定）" if active_member else "（共有設定）"
     needs_setup = not (trip.get("origin") or "").strip() or not (trip.get("destination") or "").strip()
 
-    with st.expander("旅行の条件を設定・変更（出発地・目的地・期間・予算）", expanded=needs_setup):
-        with st.form(f"plan_edit_trip_form_{trip_id}"):
+    with st.expander(
+        f"旅行の条件を設定・変更{member_label}（出発地・目的地・期間・予算）",
+        expanded=needs_setup,
+    ):
+        with st.form(f"plan_edit_trip_form_{trip_id}_{member_key}"):
             c1, c2, c3 = st.columns([1.4, 1, 1])
             title_val = c1.text_input("旅行タイトル（任意）", value=trip.get("title") or "")
-            origin_val = c2.text_input("出発地", value=trip.get("origin") or "", placeholder="例: 東京")
+            origin_val = c2.text_input(
+                f"出発地{member_label}",
+                value=trip.get("origin") or "",
+                placeholder="例: 東京",
+            )
             dest_val = c3.text_input("目的地", value=trip.get("destination") or "", placeholder="例: 京都")
 
             d1, d2, d3, d4 = st.columns([1.1, 1.1, 0.8, 1])
@@ -205,7 +218,7 @@ def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> No
                 value=int(trip.get("nights") or 2),
             )
             budget_val = d4.number_input(
-                "総予算 (円)",
+                f"予算 (円){member_label}",
                 min_value=0,
                 step=5000,
                 value=int(trip.get("budget") or 50000),
@@ -219,18 +232,27 @@ def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> No
                         f"{dest_val.strip()}ゆる旅" if dest_val.strip() else "マイゆる旅"
                     )
                     try:
-                        client.update_trip(
-                            trip_id,
-                            {
-                                "title": auto_title,
-                                "origin": origin_val.strip(),
-                                "destination": dest_val.strip(),
-                                "start_window": start_val.isoformat(),
-                                "end_window": end_val.isoformat(),
-                                "nights": int(nights_val),
-                                "budget": int(budget_val),
-                            },
-                        )
+                        trip_payload: dict[str, Any] = {
+                            "title": auto_title,
+                            "destination": dest_val.strip(),
+                            "start_window": start_val.isoformat(),
+                            "end_window": end_val.isoformat(),
+                            "nights": int(nights_val),
+                        }
+                        if active_member:
+                            client.update_trip(trip_id, trip_payload)
+                            client.update_member_plan(
+                                trip_id,
+                                active_member["id"],
+                                {
+                                    "origin": origin_val.strip(),
+                                    "budget": int(budget_val),
+                                },
+                            )
+                        else:
+                            trip_payload["origin"] = origin_val.strip()
+                            trip_payload["budget"] = int(budget_val)
+                            client.update_trip(trip_id, trip_payload)
                         st.success("条件を更新しました！")
                         st.rerun()
                     except ApiClientError as exc:
@@ -1229,6 +1251,23 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 )
 
 
+def _build_member_trip(
+    trip: dict[str, Any], member: dict[str, Any] | None
+) -> dict[str, Any]:
+    """共有の trip に、選択中メンバーの個人設定（出発地・予算・航空券）を上書きする."""
+    merged = dict(trip)
+    if not member:
+        return merged
+    for key in (
+        "origin",
+        "budget",
+        "estimated_flight_price",
+        "flight_search_results",
+        "flight_searched_at",
+    ):
+        if member.get(key) is not None:
+            merged[key] = member[key]
+    return merged
 def render_plan_page(
     client: ApiClient,
     trip: dict[str, Any],
@@ -1249,7 +1288,29 @@ def render_plan_page(
     if h_del.button("旅行を削除", key=f"plan_delete_trip_btn_{trip_id}", use_container_width=True):
         open_delete_trip_dialog(client, trip, on_deleted=lambda: on_navigate("home"))
 
-    _render_trip_condition_editor(client, trip)
+    # 個人プラン切り替え
+    try:
+        members = client.list_members(trip_id)
+    except ApiClientError:
+        members = []
+
+    active_member: dict[str, Any] | None = None
+    if members:
+        member_names = [m["name"] for m in members]
+        default_name = st.session_state.get("current_member_name")
+        default_idx = member_names.index(default_name) if default_name in member_names else 0
+        selected_name = st.selectbox(
+            "表示・編集するメンバー（出発地・予算が個人別に切り替わります）",
+            options=member_names,
+            index=default_idx,
+            key=f"plan_active_member_{trip_id}",
+        )
+        st.session_state["current_member_name"] = selected_name
+        active_member = next((m for m in members if m["name"] == selected_name), None)
+
+    effective_trip = _build_member_trip(trip, active_member)
+
+    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
 
     # Real-time compact budget meter
     try:
@@ -1258,9 +1319,9 @@ def render_plan_page(
         st.error(str(exc))
         return
 
-    budget = summary["budget"]
+    budget = int(effective_trip.get("budget") or 0)
     total_est = summary["total_estimated"]
-    remaining = summary["remaining"]
+    remaining = budget - total_est
 
     with st.container(border=True):
         m1, m2, m3, m4 = st.columns(4)
@@ -1277,15 +1338,15 @@ def render_plan_page(
             ratio = min(1.0, total_est / budget)
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
 
-    _render_share_and_members_panel(client, trip, total_estimated=total_est)
+    _render_share_and_members_panel(client, effective_trip, total_estimated=total_est)
 
-    _render_recommendations_panel(client, trip)
+    _render_recommendations_panel(client, effective_trip)
 
     st.divider()
 
     render_itinerary_tab(
         client,
-        trip,
+        effective_trip,
         on_navigate=on_navigate,
         show_budget_meter=False,
     )
