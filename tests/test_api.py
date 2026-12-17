@@ -580,3 +580,53 @@ def test_trip_summary_header_photo_selection_and_cleanup(client: TestClient) -> 
     assert cleared.status_code == 200
     assert cleared.json()["header_photo_id"] is None
     assert cleared.json()["header_image_url"] is None
+
+
+def test_heic_photo_upload_converts_to_jpg_and_preserves_exif(client: TestClient) -> None:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+
+    trip = client.post(
+        "/api/trips",
+        json={
+            "title": "iPhone京都旅",
+            "origin": "東京",
+            "destination": "京都",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-04",
+            "nights": 2,
+            "budget": 40000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    # Create a real HEIC image in memory with Kyoto GPS EXIF
+    jpg_with_exif = _make_jpeg_with_gps(
+        (35, 0, 42), "N", (135, 46, 5), "E", "2026:10:02 10:15:00"
+    )
+    with Image.open(BytesIO(jpg_with_exif)) as src:
+        heic_buf = BytesIO()
+        src.save(heic_buf, format="HEIF", exif=src.info.get("exif"))
+
+    resp = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("IMG_1234.HEIC", heic_buf.getvalue(), "image/heic")},
+        data={"day_number": "1"},
+    )
+    assert resp.status_code == 201
+    photo = resp.json()
+
+    # Stored file_path, image_url, and original_filename must all be .jpg
+    assert photo["file_path"].endswith(".jpg")
+    assert photo["image_url"].endswith(".jpg")
+    assert photo["original_filename"] == "IMG_1234.jpg"
+    assert photo["detected_region_code"] == "JP-26"
+    assert photo["taken_at"] == "2026-10-02 10:15:00"
+
+    # Stored bytes must be a valid JPEG image
+    fetched = client.get(photo["image_url"])
+    assert fetched.status_code == 200
+    assert fetched.headers["content-type"] == "image/jpeg"
+    with Image.open(BytesIO(fetched.content)) as saved_img:
+        assert saved_img.format == "JPEG"
