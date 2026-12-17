@@ -145,3 +145,64 @@ def test_gallery_selection_fullscreen_open_and_collage_handoff(isolated_api: Tes
     at.button(key=f"gen_col_btn_{tid}").click().run()
     assert not at.exception
     assert f"collage_png_{tid}" in at.session_state
+
+
+def test_fullscreen_viewer_create_collage_action_updates_selection_without_widget_error(
+    isolated_api: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import frontend.tabs.summary as summary_mod
+
+    trip = isolated_api.post(
+        "/api/trips",
+        json={
+            "title": "札幌フォト旅",
+            "origin": "東京",
+            "destination": "札幌",
+            "start_window": "2026-10-10",
+            "end_window": "2026-10-14",
+            "nights": 2,
+            "budget": 50000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    photos = []
+    for name, col in [("a.jpg", (20, 120, 220)), ("b.jpg", (220, 90, 40))]:
+        buf = BytesIO()
+        Image.new("RGB", (120, 90), color=col).save(buf, format="JPEG")
+        photos.append(
+            isolated_api.post(
+                f"/api/trips/{tid}/photos",
+                files={"file": (name, buf.getvalue(), "image/jpeg")},
+            ).json()
+        )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+    at.button(key=f"home_summary_edit_{tid}").click().run()
+    assert not at.exception
+
+    p0_id, p1_id = photos[0]["id"], photos[1]["id"]
+    at.button(key=f"summary_zoom_photo_{p0_id}").click().run()
+    assert not at.exception
+    assert at.session_state[f"photo_viewer_open_{tid}"] is True
+
+    # Simulate the fullscreen modal returning a create_collage action with p1 selected
+    called = {"count": 0}
+
+    def fake_viewer(**kwargs: Any) -> dict[str, Any] | None:
+        called["count"] += 1
+        if called["count"] == 1:
+            return {"type": "create_collage", "selected_ids": [p1_id]}
+        return None
+
+    monkeypatch.setattr(summary_mod, "render_fullscreen_photo_viewer", fake_viewer)
+    at.run()
+    assert not at.exception
+    assert at.session_state[f"photo_viewer_open_{tid}"] is False
+    assert at.session_state[f"sel_photo_{p0_id}"] is False
+    assert at.session_state[f"sel_photo_{p1_id}"] is True
+    assert at.session_state[f"col_photos_{tid}"] == [p1_id]
+    rendered_md = "\n".join(m.value for m in at.markdown)
+    assert "選択中: 1枚" in rendered_md

@@ -515,6 +515,25 @@ class ApiClient:
     def create_collage(self, trip_id: int, payload: dict[str, Any]) -> bytes:
         return self._request("POST", f"/api/trips/{trip_id}/collage", json=payload, timeout=30.0)
 
+    def list_collages(self, trip_id: int) -> list[dict[str, Any]]:
+        return self._cached_get(
+            f"collages:{trip_id}",
+            ("collages", f"collages:{trip_id}"),
+            lambda: self._request("GET", f"/api/trips/{trip_id}/collages"),
+        )
+
+    def save_collage(self, trip_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        res = self._request("POST", f"/api/trips/{trip_id}/collages", json=payload, timeout=30.0)
+        self.invalidate_tags(f"collages:{trip_id}")
+        return res
+
+    def delete_collage(self, collage_id: int, trip_id: int | None = None) -> None:
+        self._request("DELETE", f"/api/collages/{collage_id}")
+        if trip_id is not None:
+            self.invalidate_tags(f"collages:{trip_id}")
+        else:
+            self.invalidate_tags("collages")
+
     # --- Regions ---
     def list_prefectures(self) -> list[dict[str, Any]]:
         return self._cached_get(
