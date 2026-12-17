@@ -17,6 +17,7 @@ from backend.services.flight_search import (
     clear_flight_cache,
     generate_flight_date_pairs,
     search_flights_serpapi,
+    search_hotels_serpapi,
 )
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
@@ -222,3 +223,153 @@ def test_flight_search_endpoint_persistence_and_error_preserves_saved(
         assert applied["estimated_flight_price"] == 29800
         bookings = tc.get(f"/api/trips/{tid}/bookings").json()
         assert any(b["type"] == "飛行機" and b["cost"] == 29800 for b in bookings)
+
+
+def test_flight_options_and_conditional_hotel_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_flight_cache()
+    start = date.today() + timedelta(days=15)
+    end = start + timedelta(days=4)
+
+    # 1. Verify flight options are forwarded to SerpApi params
+    captured_flight_params: list[dict[str, str]] = []
+
+    def flight_handler(request: httpx.Request) -> httpx.Response:
+        captured_flight_params.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={"price_insights": {"lowest_price": 41200, "price_level": "typical"}},
+        )
+
+    f_res = search_flights_serpapi(
+        departure_id="HND",
+        arrival_id="OKA",
+        start_date=start,
+        end_date=end,
+        nights=3,
+        adults=2,
+        nonstop_only=True,
+        carry_on_bags=True,
+        travel_class=2,
+        max_price=50000,
+        api_key="test-key",
+        transport=httpx.MockTransport(flight_handler),
+    )
+    assert f_res["cheapest"]["lowest_price"] == 41200
+    assert captured_flight_params[0]["stops"] == "1"
+    assert captured_flight_params[0]["bags"] == "2"
+    assert captured_flight_params[0]["travel_class"] == "2"
+    assert captured_flight_params[0]["max_price"] == "50000"
+
+    # 2. Verify conditional hotel search forwards checkbox & select params
+    captured_hotel_params: list[dict[str, str]] = []
+
+    def hotel_handler(request: httpx.Request) -> httpx.Response:
+        captured_hotel_params.append(dict(request.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "properties": [
+                    {
+                        "name": "那覇ビジネスホテル",
+                        "rate_per_night": {"extracted_lowest": 6500},
+                        "total_rate": {"extracted_lowest": 19500},
+                        "overall_rating": 4.2,
+                        "reviews": 320,
+                        "extracted_hotel_class": 3,
+                        "free_cancellation": True,
+                        "amenities": ["無料Wi-Fi", "朝食無料"],
+                        "link": "https://example.com/hotel1",
+                    }
+                ]
+            },
+        )
+
+    h_res = search_hotels_serpapi(
+        query="沖縄 那覇",
+        check_in_date=start,
+        check_out_date=start + timedelta(days=3),
+        adults=2,
+        free_cancellation=True,
+        amenities=[35, 9],
+        max_price=12000,
+        min_rating=8,
+        hotel_class="3,4,5",
+        sort_by=3,
+        api_key="test-key",
+        transport=httpx.MockTransport(hotel_handler),
+    )
+    assert h_res["error"] is None
+    assert h_res["cheapest"]["name"] == "那覇ビジネスホテル"
+    assert h_res["cheapest"]["total_rate"] == 19500
+    hp = captured_hotel_params[0]
+    assert hp["engine"] == "google_hotels"
+    assert hp["free_cancellation"] == "true"
+    assert hp["amenities"] == "9,35"
+    assert hp["max_price"] == "12000"
+    assert hp["rating"] == "8"
+    assert hp["hotel_class"] == "3,4,5"
+    assert hp["sort_by"] == "3"
+
+    # 3. Verify combined endpoint saves both flight & hotel results and Plan UI displays & books hotel
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SERPAPI_KEY", "dummy-key")
+    init_db()
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "沖縄セット検索",
+                "origin": "東京",
+                "destination": "沖縄",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 3,
+                "budget": 100000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi", lambda **kwargs: f_res
+        )
+        monkeypatch.setattr(
+            "backend.routers.trips.search_hotels_serpapi", lambda **kwargs: h_res
+        )
+        combined = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "OKA",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 3,
+                "adults": 2,
+                "search_flights": True,
+                "nonstop_only": True,
+                "search_hotels": True,
+                "hotel_query": "沖縄 那覇",
+                "hotel_free_cancellation": True,
+                "hotel_amenities": [35, 9],
+            },
+        )
+        assert combined.status_code == 200
+        assert combined.json()["hotel_search"]["cheapest"]["name"] == "那覇ビジネスホテル"
+
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        rendered_md = "\n".join(m.value for m in at.markdown)
+        assert "那覇ビジネスホテル" in rendered_md
+        assert "¥41,200" in rendered_md
+
+        at.button(key=f"hs_add_booking_{tid}_1").click().run()
+        assert not at.exception
+        bookings = tc.get(f"/api/trips/{tid}/bookings").json()
+        assert any(
+            b["type"] == "宿" and b["title"] == "那覇ビジネスホテル" and b["cost"] == 19500
+            for b in bookings
+        )

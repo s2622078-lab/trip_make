@@ -431,8 +431,8 @@ class SyncSummaryResponse(BaseModel):
 
 
 class FlightSearchRequest(BaseModel):
-    departure_id: str = Field(min_length=3, max_length=3)
-    arrival_id: str = Field(min_length=3, max_length=3)
+    departure_id: str = Field(default="HND", min_length=3, max_length=3)
+    arrival_id: str = Field(default="CTS", min_length=3, max_length=3)
     start_date: dt.date
     end_date: dt.date
     nights: int = Field(default=3, ge=1, le=14)
@@ -440,6 +440,22 @@ class FlightSearchRequest(BaseModel):
     flexible_nights: bool = False
     max_candidates: int = Field(default=5, ge=1, le=7)
     force_refresh: bool = False
+    # Flight options
+    search_flights: bool = True
+    nonstop_only: bool = False
+    stops: Optional[int] = Field(default=None, ge=0, le=3)
+    carry_on_bags: bool = False
+    travel_class: int = Field(default=1, ge=1, le=4)
+    flight_max_price: Optional[int] = Field(default=None, ge=0)
+    # Hotel options
+    search_hotels: bool = True
+    hotel_query: str = ""
+    hotel_free_cancellation: bool = False
+    hotel_amenities: list[int] = Field(default_factory=list)
+    hotel_max_price: Optional[int] = Field(default=None, ge=0)
+    hotel_min_rating: Optional[int] = Field(default=None, ge=7, le=9)
+    hotel_class: Optional[str] = None
+    hotel_sort_by: int = Field(default=3)
 
 
 class FlightCandidateResponse(BaseModel):
@@ -453,6 +469,30 @@ class FlightCandidateResponse(BaseModel):
     google_flights_url: str
 
 
+class HotelCandidateResponse(BaseModel):
+    name: str
+    rate_per_night: Optional[int] = None
+    total_rate: Optional[int] = None
+    overall_rating: Optional[float] = None
+    reviews: Optional[int] = None
+    hotel_class: Optional[int] = None
+    free_cancellation: bool = False
+    amenities: list[str] = Field(default_factory=list)
+    link: str = ""
+
+
+class HotelSearchResponse(BaseModel):
+    query: str
+    check_in_date: str
+    check_out_date: str
+    adults: int
+    properties: list[HotelCandidateResponse] = Field(default_factory=list)
+    cheapest: Optional[HotelCandidateResponse] = None
+    searched_at: str
+    fallback_url: str
+    error: Optional[str] = None
+
+
 class FlightSearchResponse(BaseModel):
     departure_id: str
     arrival_id: str
@@ -461,6 +501,7 @@ class FlightSearchResponse(BaseModel):
     compared_patterns: int
     candidates: list[FlightCandidateResponse]
     cheapest: Optional[FlightCandidateResponse] = None
+    hotel_search: Optional[HotelSearchResponse] = None
     searched_at: str
     fallback_url: str
     error: Optional[str] = None
