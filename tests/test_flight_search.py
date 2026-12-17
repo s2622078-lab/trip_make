@@ -478,3 +478,110 @@ def test_hotel_smoke_free_and_hotel_only_search(
         assert "全室禁煙リゾート" in rendered_md
         assert any(c.key == f"hs_smoke_free_{tid}" for c in at.checkbox)
         assert any(b.label == "宿のみ検索" for b in at.button)
+
+
+def test_multimodal_transit_routes_sorting_and_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.services.transit_search import build_transit_routes
+
+    start = date.today() + timedelta(days=10)
+    end = start + timedelta(days=3)
+
+    # 1. Price cheapest first: 路線バス is cheapest for 東京 -> 京都
+    cheapest_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["飛行機", "新幹線", "電車", "路線バス"],
+        sort_by="cheapest",
+    )
+    assert [r["mode"] for r in cheapest_routes]
+    assert cheapest_routes[0]["estimated_cost"] <= cheapest_routes[-1]["estimated_cost"]
+    assert cheapest_routes[0]["mode"] == "路線バス"
+
+    # 2. Time fastest first: 新幹線 is fastest for 東京 -> 京都
+    fastest_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["飛行機", "新幹線", "電車", "路線バス"],
+        sort_by="fastest",
+    )
+    assert fastest_routes[0]["duration_minutes"] <= fastest_routes[-1]["duration_minutes"]
+    assert fastest_routes[0]["mode"] == "新幹線"
+
+    # 3. Priority mode first: 電車 prioritized when preferred_mode="電車"
+    priority_routes = build_transit_routes(
+        origin="東京",
+        destination="京都",
+        outbound_date=start,
+        return_date=start + timedelta(days=2),
+        nights=2,
+        adults=1,
+        selected_modes=["新幹線", "電車", "路線バス"],
+        sort_by="priority",
+        preferred_mode="電車",
+    )
+    assert priority_routes[0]["mode"] == "電車"
+
+    # 4. API & UI integration without calling SerpApi (新幹線/電車/路線バス only)
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    init_db()
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "京都移動テスト",
+                "origin": "東京",
+                "destination": "京都",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 2,
+                "budget": 60000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        def _fail_if_serpapi(**kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("SerpApi must not be called when 飛行機 is unchecked")
+
+        monkeypatch.setattr("backend.routers.trips.search_flights_serpapi", _fail_if_serpapi)
+        resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+                "preferred_transport": "新幹線",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["best_transit_route"]["mode"] == "新幹線"
+        assert {r["mode"] for r in data["transit_routes"]} == {"新幹線", "電車", "路線バス"}
+
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        rendered_md = "\n".join(m.value for m in at.markdown)
+        assert "最適な移動経路" in rendered_md
+        assert "移動方法 比較一覧" in rendered_md
+
+        at.button(key=f"apply_best_transit_{tid}").click().run()
+        assert not at.exception
+        bookings = tc.get(f"/api/trips/{tid}/bookings").json()
+        assert any(b["type"] == "新幹線" for b in bookings)

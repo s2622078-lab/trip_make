@@ -258,15 +258,16 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
         saved_flights.get("hotel_search") if isinstance(saved_flights, dict) else None
     )
     has_saved_flights = isinstance(saved_flights, dict) and bool(saved_flights.get("candidates"))
+    has_saved_transit = isinstance(saved_flights, dict) and bool(saved_flights.get("transit_routes"))
     has_saved_hotels = isinstance(saved_hotel_search, dict) and bool(
         saved_hotel_search.get("properties")
     )
     est_price = trip.get("estimated_flight_price")
-    flight_badge = f"（採用航空券: ¥{est_price:,}）" if est_price is not None else ""
+    flight_badge = f"（採用交通費: ¥{est_price:,}）" if est_price is not None else ""
 
     with st.expander(
         f"最安値の移動方法・宿 自動提案{flight_badge}",
-        expanded=not (has_transport and has_lodging) or has_saved_flights or has_saved_hotels,
+        expanded=not (has_transport and has_lodging) or has_saved_flights or has_saved_transit or has_saved_hotels,
     ):
         with st.container(border=True):
             c1, c2, c3 = st.columns([1.4, 1.8, 1.2])
@@ -292,6 +293,17 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
 
         with col_tr:
             st.markdown("#### 最安の移動方法")
+            if has_saved_transit:
+                bt = saved_flights.get("best_transit_route") or (
+                    saved_flights.get("transit_routes") or [None]
+                )[0]
+                if bt:
+                    with st.container(border=True):
+                        st.markdown(f"**最適経路 | {bt['mode']}（{bt['route_summary']}）**")
+                        st.markdown(
+                            f"往復概算 **¥{bt['estimated_cost']:,}** | {bt['duration_label']}"
+                        )
+                        st.link_button("確認・予約", bt["url"], use_container_width=True)
             if has_saved_flights:
                 ch = saved_flights.get("cheapest") or (saved_flights.get("candidates") or [None])[0]
                 if ch:
@@ -503,13 +515,14 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
         saved_results.get("hotel_search") if isinstance(saved_results, dict) else None
     )
     has_saved_flights = isinstance(saved_results, dict) and bool(saved_results.get("candidates"))
+    has_saved_transit = isinstance(saved_results, dict) and bool(saved_results.get("transit_routes"))
     has_saved_hotels = isinstance(saved_hotel_search, dict) and bool(
         saved_hotel_search.get("properties")
     )
-    has_saved = has_saved_flights or has_saved_hotels
+    has_saved = has_saved_flights or has_saved_transit or has_saved_hotels
     est_price = trip.get("estimated_flight_price")
 
-    st.markdown("#### 航空券・宿 条件付き最安検索（SerpApi）")
+    st.markdown("#### 移動方法・宿 条件付き最安検索（飛行機 / 新幹線 / 電車 / 路線バス ＋ 宿）")
     if True:
         today = date.today()
         raw_start = date.fromisoformat(trip["start_window"])
@@ -543,7 +556,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             st.markdown("**1. 検索対象 & チェックボックス条件**")
             tg1, tg2 = st.columns(2)
             do_flights = tg1.checkbox(
-                "航空券を検索する",
+                "移動方法を検索する",
                 value=True,
                 key=f"fs_do_flights_{trip_id}",
             )
@@ -553,7 +566,14 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"fs_do_hotels_{trip_id}",
             )
 
-            st.caption("航空券オプション（チェックボックス）")
+            st.caption("対象の交通手段（チェックボックス）")
+            tm1, tm2, tm3, tm4 = st.columns(4)
+            use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
+            use_shinkansen = tm2.checkbox("新幹線", value=True, key=f"tm_shinkansen_{trip_id}")
+            use_train = tm3.checkbox("電車", value=True, key=f"tm_train_{trip_id}")
+            use_bus = tm4.checkbox("路線バス", value=True, key=f"tm_bus_{trip_id}")
+
+            st.caption("移動・航空券オプション（チェックボックス）")
             fo1, fo2, fo3 = st.columns(3)
             nonstop_only = fo1.checkbox(
                 "直行便のみ",
@@ -689,16 +709,34 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"fs_max_{trip_id}",
             )
 
-            fp1, fp2 = st.columns([1.2, 1.2])
+            fp1, fp2, fp3, fp4 = st.columns([1.1, 1.1, 1.0, 1.0])
+            t_sort_opts = {
+                "価格が安い順": "cheapest",
+                "時間が早い順": "fastest",
+                "優先交通手段順": "priority",
+            }
+            t_sort_lbl = fp1.selectbox(
+                "移動手段の並び順",
+                options=list(t_sort_opts.keys()),
+                index=0,
+                key=f"ts_sort_{trip_id}",
+            )
+            pref_opts = ["指定なし", "飛行機", "新幹線", "電車", "路線バス"]
+            pref_lbl = fp2.selectbox(
+                "優先度が高い交通手段",
+                options=pref_opts,
+                index=0,
+                key=f"ts_pref_{trip_id}",
+            )
             stops_opts = {"指定なし": 0, "1回以下": 2, "2回以下": 3}
-            stops_lbl = fp1.selectbox(
-                "乗り継ぎ上限（直行便のみOFF時）",
+            stops_lbl = fp3.selectbox(
+                "乗り継ぎ上限（飛行機）",
                 options=list(stops_opts.keys()),
                 index=0,
                 key=f"fs_stops_{trip_id}",
             )
-            flight_max_p = fp2.number_input(
-                "航空券上限予算 (円 / 0=指定なし)",
+            flight_max_p = fp4.number_input(
+                "交通費上限 (円 / 0=無制限)",
                 min_value=0,
                 step=5000,
                 value=0,
@@ -741,8 +779,18 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"hs_sort_{trip_id}",
             )
 
+            selected_modes: list[str] = []
+            if use_plane:
+                selected_modes.append("飛行機")
+            if use_shinkansen:
+                selected_modes.append("新幹線")
+            if use_train:
+                selected_modes.append("電車")
+            if use_bus:
+                selected_modes.append("路線バス")
+
             preview_valid = True
-            if do_flights:
+            if do_flights and use_plane:
                 try:
                     sampled_preview, total_preview = generate_flight_date_pairs(
                         start_d,
@@ -763,6 +811,9 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 except ValueError as exc:
                     preview_valid = False
                     st.warning(str(exc))
+            elif do_flights:
+                hotel_note = " ＋ 宿1回" if do_hotels else ""
+                st.caption(f"新幹線・電車・路線バスで最適経路を算出します（SerpApi消費: 0回{hotel_note}）")
             elif do_hotels:
                 st.caption("宿のみ検索（API消費: 1回）")
 
@@ -787,10 +838,12 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             eff_do_hotels = True if run_hotel_only else bool(do_hotels)
 
             if not eff_do_flights and not eff_do_hotels:
-                st.error("「航空券を検索する」または「宿も一緒に検索する」の少なくとも1つにチェックを入れてください。")
-            elif eff_do_flights and not preview_valid:
+                st.error("「移動方法を検索する」または「宿も一緒に検索する」の少なくとも1つにチェックを入れてください。")
+            elif eff_do_flights and not selected_modes:
+                st.error("対象の交通手段（飛行機 / 新幹線 / 電車 / 路線バス）を少なくとも1つ選択してください。")
+            elif eff_do_flights and use_plane and not preview_valid:
                 st.error("候補期間を希望泊数以上に設定してから検索してください。")
-            elif eff_do_flights and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
+            elif eff_do_flights and use_plane and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
                 st.error("出発空港・到着空港は3文字のアルファベット（IATAコード: 例 HND, CTS）で入力してください。")
             else:
                 amenities_ids: list[int] = []
@@ -825,6 +878,9 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "max_candidates": int(max_cand),
                             "force_refresh": bool(force_refresh),
                             "search_flights": eff_do_flights,
+                            "transport_modes": selected_modes or ["飛行機", "新幹線", "電車", "路線バス"],
+                            "transport_sort_by": t_sort_opts[t_sort_lbl],
+                            "preferred_transport": None if pref_lbl == "指定なし" else pref_lbl,
                             "nonstop_only": bool(nonstop_only),
                             "stops": None if nonstop_only else (stops_opts[stops_lbl] or None),
                             "carry_on_bags": bool(carry_on_bags),
@@ -841,7 +897,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "hotel_sort_by": sort_opts[sort_lbl],
                         },
                     )
-                    got_flights = eff_do_flights and bool(res.get("candidates"))
+                    got_flights = eff_do_flights and bool(res.get("candidates") or res.get("transit_routes"))
                     got_hotels = eff_do_hotels and bool((res.get("hotel_search") or {}).get("properties"))
                     if got_flights or got_hotels:
                         st.session_state[f"fs_last_result_{trip_id}"] = res
@@ -911,6 +967,69 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                         st.rerun()
                     except ApiClientError as exc:
                         st.error(str(exc))
+
+        if has_saved_transit:
+            transit_routes = saved_results.get("transit_routes") or []
+            best_route = saved_results.get("best_transit_route") or transit_routes[0]
+            sort_mode_lbl = {
+                "cheapest": "価格が安い順",
+                "fastest": "時間が早い順",
+                "priority": "優先交通手段順",
+            }.get(saved_results.get("transport_sort_by") or "cheapest", "価格が安い順")
+            pref_txt = (
+                f"（優先: {saved_results['preferred_transport']}）"
+                if saved_results.get("preferred_transport")
+                else ""
+            )
+
+            with st.container(border=True):
+                st.markdown(
+                    f"**最適な移動経路（{sort_mode_lbl}{pref_txt}）:** "
+                    f"**{best_route['mode']}** | `{best_route['route_summary']}`"
+                )
+                tr1, tr2, tr3 = st.columns([1.2, 1.2, 1.5])
+                tr1.metric("往復概算金額", f"¥{best_route['estimated_cost']:,}")
+                tr2.metric("片道所要時間目安", best_route["duration_label"])
+                if tr3.button(
+                    "この経路・概算を計画に反映",
+                    key=f"apply_best_transit_{trip_id}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    try:
+                        client.update_trip(
+                            trip_id,
+                            {
+                                "confirmed_start_date": best_route["outbound_date"],
+                                "nights": int(best_route["nights"]),
+                                "estimated_flight_price": int(best_route["estimated_cost"]),
+                            },
+                        )
+                        client.create_booking(
+                            trip_id,
+                            {
+                                "type": best_route["booking_type"],
+                                "title": f"{best_route['mode']} {best_route['route_summary']}",
+                                "cost": int(best_route["estimated_cost"]),
+                                "booking_url": best_route["url"],
+                                "memo": f"{sort_mode_lbl}で最適経路として選択（{best_route['duration_label']}）",
+                                "date": best_route["outbound_date"],
+                                "day_number": 1,
+                            },
+                        )
+                        st.toast(f"最適経路（{best_route['mode']}）を計画・予約に反映しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+            st.markdown("##### 移動方法 比較一覧")
+            for idx, rt in enumerate(transit_routes, start=1):
+                tc1, tc2, tc3, tc4, tc5 = st.columns([0.5, 1.6, 1.1, 1.0, 1.1])
+                tc1.markdown(f"**#{idx}**")
+                tc2.markdown(f"**{rt['mode']}**（{rt['route_summary']}）")
+                tc3.markdown(rt["duration_label"])
+                tc4.markdown(f"**¥{rt['estimated_cost']:,}**")
+                tc5.link_button("確認・予約", rt["url"], use_container_width=True)
 
         if has_saved_flights:
             candidates = saved_results.get("candidates") or []

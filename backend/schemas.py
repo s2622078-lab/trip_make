@@ -440,8 +440,13 @@ class FlightSearchRequest(BaseModel):
     flexible_nights: bool = False
     max_candidates: int = Field(default=5, ge=1, le=7)
     force_refresh: bool = False
-    # Flight options
+    # Flight & multi-modal transit options
     search_flights: bool = True
+    transport_modes: list[str] = Field(
+        default_factory=lambda: ["飛行機", "新幹線", "電車", "路線バス"]
+    )
+    transport_sort_by: Literal["cheapest", "fastest", "priority"] = "cheapest"
+    preferred_transport: Optional[str] = None
     nonstop_only: bool = False
     stops: Optional[int] = Field(default=None, ge=0, le=3)
     carry_on_bags: bool = False
@@ -494,6 +499,22 @@ class HotelSearchResponse(BaseModel):
     error: Optional[str] = None
 
 
+class TransitRouteResponse(BaseModel):
+    priority_rank: int
+    mode: str
+    booking_type: str
+    route_summary: str
+    outbound_date: str
+    return_date: str
+    nights: int
+    duration_minutes: int
+    duration_label: str
+    estimated_cost: int
+    is_live_price: bool = False
+    url: str = ""
+    note: str = ""
+
+
 class FlightSearchResponse(BaseModel):
     departure_id: str
     arrival_id: str
@@ -502,6 +523,10 @@ class FlightSearchResponse(BaseModel):
     compared_patterns: int
     candidates: list[FlightCandidateResponse]
     cheapest: Optional[FlightCandidateResponse] = None
+    transit_routes: list[TransitRouteResponse] = Field(default_factory=list)
+    best_transit_route: Optional[TransitRouteResponse] = None
+    transport_sort_by: str = "cheapest"
+    preferred_transport: Optional[str] = None
     hotel_search: Optional[HotelSearchResponse] = None
     searched_at: str
     fallback_url: str
