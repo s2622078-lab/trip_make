@@ -76,14 +76,37 @@ def test_saved_collages_empty_save_preview_and_delete_ui(isolated_api: TestClien
     # Empty state message is shown before any collage is saved
     assert any("まだ作成されたコラージュはありません" in i.value for i in at.info)
 
-    # Switch to newspaper template -> pre-filled Japanese defaults are populated
+    # Switch to newspaper template -> inputs start empty with Japanese guide placeholders
     at.selectbox(key=f"col_tpl_{tid}").select("newspaper").run()
     assert not at.exception
-    assert at.text_input(key=f"col_headline_{tid}").value == "年末年始大お友達ツアー"
-    assert "お友達契約" in at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").value
-    assert "本日の旅メモ" in at.text_input(key=f"col_footer_{tid}").value
+    assert at.text_input(key=f"col_news_date_{tid}").value == ""
+    assert at.text_input(key=f"col_headline_{tid}").value == ""
+    assert (
+        at.text_input(key=f"col_headline_{tid}").placeholder
+        == "旅の足跡をめぐる、心温まる冬の散歩道"
+    )
+    assert at.text_area(key=f"col_body_{tid}").value == ""
+    assert (
+        at.text_area(key=f"col_body_{tid}").placeholder
+        == "澄んだ空気に包まれた街を歩きながら、旅先で出会った風景や美味しい記憶を記録する。"
+    )
+    assert at.text_input(key=f"col_footer_{tid}").value == ""
+    assert (
+        at.text_input(key=f"col_footer_{tid}").placeholder
+        == "本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策"
+    )
+    assert at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").value == ""
+    assert (
+        at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").placeholder
+        == "写真について記入"
+    )
 
-    # User can edit headline and generate/save collage preview
+    # Blank submission still succeeds cleanly using placeholder fallbacks
+    at.button(key=f"gen_col_btn_{tid}").click().run()
+    assert not at.exception
+    assert f"collage_png_{tid}" in at.session_state
+
+    # User can type custom headline and generate/save collage preview
     at.text_input(key=f"col_headline_{tid}").input("沖縄ブルーメモリー")
     at.button(key=f"gen_col_btn_{tid}").click().run()
     assert not at.exception
