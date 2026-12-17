@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import uuid
@@ -45,6 +46,16 @@ def _normalize_trip_row(row: dict[str, Any]) -> dict[str, Any]:
     d["share_id"] = (d.get("share_id") or code).strip()
     d.setdefault("header_photo_id", None)
     d.setdefault("header_image_url", None)
+    d.setdefault("estimated_flight_price", None)
+    raw_flight = d.get("flight_search_results")
+    if isinstance(raw_flight, str):
+        try:
+            d["flight_search_results"] = json.loads(raw_flight)
+        except Exception:
+            d["flight_search_results"] = None
+    else:
+        d.setdefault("flight_search_results", raw_flight)
+    d.setdefault("flight_searched_at", None)
     return d
 
 
@@ -246,19 +257,24 @@ class SqliteRepository:
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
         with db_session() as conn:
+            cur_row = conn.execute(
+                "SELECT header_photo_id, estimated_flight_price FROM trips WHERE id = ?",
+                (trip_id,),
+            ).fetchone()
             if "header_photo_id" in data:
                 header_photo_id = data["header_photo_id"]
             else:
-                cur_row = conn.execute(
-                    "SELECT header_photo_id FROM trips WHERE id = ?", (trip_id,)
-                ).fetchone()
                 header_photo_id = cur_row["header_photo_id"] if cur_row else None
+            if "estimated_flight_price" in data:
+                est_flight = data["estimated_flight_price"]
+            else:
+                est_flight = cur_row["estimated_flight_price"] if cur_row else None
             conn.execute(
                 """
                 UPDATE trips
                 SET title = ?, origin = ?, destination = ?, start_window = ?, end_window = ?,
                     nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?,
-                    header_photo_id = ?
+                    header_photo_id = ?, estimated_flight_price = ?
                 WHERE id = ?
                 """,
                 (
@@ -273,8 +289,23 @@ class SqliteRepository:
                     data["budget"],
                     data["status"],
                     header_photo_id,
+                    est_flight,
                     trip_id,
                 ),
+            )
+            row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
+
+    def save_flight_search(
+        self,
+        trip_id: int,
+        results: dict[str, Any],
+        searched_at: str,
+    ) -> dict[str, Any]:
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE trips SET flight_search_results = ?, flight_searched_at = ? WHERE id = ?",
+                (json.dumps(results, ensure_ascii=False), searched_at, trip_id),
             )
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
             return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
@@ -988,11 +1019,31 @@ class SupabaseRepository:
         }
         if "header_photo_id" in data:
             payload["header_photo_id"] = data["header_photo_id"]
+        if "estimated_flight_price" in data:
+            payload["estimated_flight_price"] = data["estimated_flight_price"]
         rows = self._rest(
             "PATCH",
             "trips",
             params={"id": f"eq.{trip_id}"},
             json_body=payload,
+            prefer="return=representation",
+        )
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
+
+    def save_flight_search(
+        self,
+        trip_id: int,
+        results: dict[str, Any],
+        searched_at: str,
+    ) -> dict[str, Any]:
+        rows = self._rest(
+            "PATCH",
+            "trips",
+            params={"id": f"eq.{trip_id}"},
+            json_body={
+                "flight_search_results": results,
+                "flight_searched_at": searched_at,
+            },
             prefer="return=representation",
         )
         return self._attach_headers([_normalize_trip_row(rows[0])])[0]

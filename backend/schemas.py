@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -60,6 +60,7 @@ class TripUpdate(BaseModel):
     budget: Optional[int] = Field(default=None, ge=0)
     status: Optional[TripStatus] = None
     header_photo_id: Optional[int] = Field(default=None, ge=1)
+    estimated_flight_price: Optional[int] = Field(default=None, ge=0)
     clear_must_include_date: bool = False
     clear_confirmed_start_date: bool = False
     clear_header_photo: bool = False
@@ -81,6 +82,9 @@ class TripResponse(BaseModel):
     status: str = "計画中"
     header_photo_id: Optional[int] = None
     header_image_url: Optional[str] = None
+    estimated_flight_price: Optional[int] = None
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
     created_at: str
 
     @model_validator(mode="after")
@@ -439,3 +443,42 @@ class SyncSummaryResponse(BaseModel):
     synced_photos: int
     synced_regions: int
     share_ids: list[str]
+
+
+# --- Flight Search (SerpApi) ---
+
+
+class FlightSearchRequest(BaseModel):
+    departure_id: str = Field(min_length=3, max_length=3)
+    arrival_id: str = Field(min_length=3, max_length=3)
+    start_date: dt.date
+    end_date: dt.date
+    nights: int = Field(default=3, ge=1, le=14)
+    adults: int = Field(default=1, ge=1, le=9)
+    flexible_nights: bool = False
+    max_candidates: int = Field(default=5, ge=1, le=7)
+    force_refresh: bool = False
+
+
+class FlightCandidateResponse(BaseModel):
+    outbound_date: str
+    return_date: str
+    nights: int
+    lowest_price: int
+    price_level: Optional[str] = None
+    typical_price_range: Optional[list[int]] = None
+    airline: str = ""
+    google_flights_url: str
+
+
+class FlightSearchResponse(BaseModel):
+    departure_id: str
+    arrival_id: str
+    adults: int
+    total_patterns: int
+    compared_patterns: int
+    candidates: list[FlightCandidateResponse]
+    cheapest: Optional[FlightCandidateResponse] = None
+    searched_at: str
+    fallback_url: str
+    error: Optional[str] = None

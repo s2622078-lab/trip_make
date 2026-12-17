@@ -260,8 +260,8 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             key=f"sum_up_day_{trip_id}",
         )
         files = c2.file_uploader(
-            "写真を選択（JPG / PNG / WEBP）",
-            type=["jpg", "jpeg", "png", "webp"],
+            "写真を選択（JPG / PNG / WEBP / HEIC）",
+            type=["jpg", "jpeg", "png", "webp", "heic", "heif"],
             accept_multiple_files=True,
             key=f"sum_uploader_{trip_id}",
         )

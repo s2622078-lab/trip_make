@@ -812,6 +812,7 @@ def render_home_page(
             ):
                 st.session_state.pop("selected_trip_id", None)
                 st.query_params.pop("trip", None)
+                st.query_params.pop("share", None)
                 st.session_state["home_show_trip_edit"] = False
                 st.rerun()
         else:

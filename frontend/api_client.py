@@ -387,6 +387,16 @@ class ApiClient:
             lambda: self._request("GET", f"/api/trips/{trip_id}/recommendations"),
         )
 
+    def search_flights(self, trip_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        res = self._request(
+            "POST",
+            f"/api/trips/{trip_id}/flight-search",
+            json=payload,
+            timeout=60.0,
+        )
+        self.invalidate_tags("trips", f"trip:{trip_id}")
+        return res
+
     # --- Wish Items ---
     def list_wish_items(self, trip_id: int) -> list[dict[str, Any]]:
         return self._cached_get(

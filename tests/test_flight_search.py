@@ -1,0 +1,224 @@
+"""Tests for SerpApi Google Flights search: sampling cap, flexible nights, persistence, and fallbacks."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
+
+from backend.db import init_db
+from backend.main import app
+from backend.services.flight_search import (
+    clear_flight_cache,
+    generate_flight_date_pairs,
+    search_flights_serpapi,
+)
+
+APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
+
+
+def test_sampling_cap_and_flexible_nights() -> None:
+    clear_flight_cache()
+    start = date.today() + timedelta(days=10)
+    end = start + timedelta(days=30)
+
+    # 1 month window with ±1 night flexibility -> sampled down to <= 7
+    pairs, total = generate_flight_date_pairs(
+        start, end, 3, flexible_nights=True, max_candidates=7
+    )
+    assert total > 7
+    assert len(pairs) == 7
+    assert {p["nights"] for p in pairs}.issubset({2, 3, 4})
+
+    # Period shorter than min nights raises ValueError
+    with pytest.raises(ValueError, match="泊以上"):
+        generate_flight_date_pairs(start, start + timedelta(days=1), 3)
+
+    # Mock SerpApi: 3-night is expensive, 2-night is cheapest, 1 date fails (partial skip)
+    called_dates: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        qs = dict(request.url.params)
+        out_d = qs["outbound_date"]
+        ret_d = qs["return_date"]
+        called_dates.append((out_d, ret_d))
+        n = (date.fromisoformat(ret_d) - date.fromisoformat(out_d)).days
+        if len(called_dates) == 1:
+            return httpx.Response(500, json={"error": "upstream error"})
+        if n == 2:
+            # Fallback to best_flights[0].price when price_insights is absent
+            return httpx.Response(
+                200,
+                json={
+                    "best_flights": [
+                        {"price": 24800, "flights": [{"airline": "ANA"}]}
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "price_insights": {
+                    "lowest_price": 34200,
+                    "price_level": "typical",
+                    "typical_price_range": [30000, 45000],
+                },
+                "best_flights": [{"price": 34200, "flights": [{"airline": "JAL"}]}],
+            },
+        )
+
+    res = search_flights_serpapi(
+        departure_id="hnd",
+        arrival_id="cts",
+        start_date=start,
+        end_date=end,
+        nights=3,
+        adults=1,
+        flexible_nights=True,
+        max_candidates=7,
+        api_key="test-serpapi-key",
+        transport=httpx.MockTransport(handler),
+    )
+    assert len(called_dates) <= 7
+    assert res["error"] is None
+    assert res["cheapest"]["lowest_price"] == 24800
+    assert res["cheapest"]["nights"] == 2
+    assert res["candidates"] == sorted(
+        res["candidates"], key=lambda c: c["lowest_price"]
+    )
+
+
+def test_flight_search_endpoint_persistence_and_error_preserves_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear_flight_cache()
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SERPAPI_KEY", "dummy-key")
+    init_db()
+
+    start = date.today() + timedelta(days=20)
+    end = start + timedelta(days=5)
+
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "札幌航空券テスト",
+                "origin": "東京",
+                "destination": "札幌",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 3,
+                "budget": 80000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        # 1. Successful search saves flight_search_results on trip
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": "HND",
+                "arrival_id": "CTS",
+                "adults": 1,
+                "total_patterns": 3,
+                "compared_patterns": 3,
+                "candidates": [
+                    {
+                        "outbound_date": start.isoformat(),
+                        "return_date": (start + timedelta(days=3)).isoformat(),
+                        "nights": 3,
+                        "lowest_price": 29800,
+                        "price_level": "low",
+                        "typical_price_range": [32000, 48000],
+                        "airline": "ANA",
+                        "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                    }
+                ],
+                "cheapest": {
+                    "outbound_date": start.isoformat(),
+                    "return_date": (start + timedelta(days=3)).isoformat(),
+                    "nights": 3,
+                    "lowest_price": 29800,
+                    "price_level": "low",
+                    "typical_price_range": [32000, 48000],
+                    "airline": "ANA",
+                    "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                },
+                "searched_at": "2026-12-17T15:30+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": None,
+            },
+        )
+        r1 = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "CTS",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 3,
+                "adults": 1,
+                "flexible_nights": False,
+                "max_candidates": 5,
+            },
+        )
+        assert r1.status_code == 200
+        saved_trip = tc.get(f"/api/trips/{tid}").json()
+        assert saved_trip["flight_search_results"]["cheapest"]["lowest_price"] == 29800
+        assert saved_trip["flight_searched_at"] == "2026-12-17T15:30+09:00"
+
+        # 2. Failed re-search does NOT overwrite previously saved flight_search_results
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": "HND",
+                "arrival_id": "CTS",
+                "adults": 1,
+                "total_patterns": 3,
+                "compared_patterns": 3,
+                "candidates": [],
+                "cheapest": None,
+                "searched_at": "2026-12-17T16:00+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": "タイムアウト",
+            },
+        )
+        r2 = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "CTS",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 3,
+                "force_refresh": True,
+            },
+        )
+        assert r2.status_code == 200
+        assert r2.json()["error"] == "タイムアウト"
+        after_fail = tc.get(f"/api/trips/{tid}").json()
+        assert after_fail["flight_search_results"]["cheapest"]["lowest_price"] == 29800
+
+        # 3. Reloading Frontend Plan page displays saved results with 0 SerpApi calls & applies to trip
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        rendered_md = "\n".join(m.value for m in at.markdown)
+        assert "¥29,800" in rendered_md
+        assert "比較候補一覧" in rendered_md
+
+        at.button(key=f"apply_cheapest_flight_{tid}").click().run()
+        assert not at.exception
+        applied = tc.get(f"/api/trips/{tid}").json()
+        assert applied["confirmed_start_date"] == start.isoformat()
+        assert applied["estimated_flight_price"] == 29800
+        bookings = tc.get(f"/api/trips/{tid}/bookings").json()
+        assert any(b["type"] == "飛行機" and b["cost"] == 29800 for b in bookings)
