@@ -566,12 +566,14 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"fs_do_hotels_{trip_id}",
             )
 
-            st.caption("対象の交通手段（チェックボックス）")
-            tm1, tm2, tm3, tm4 = st.columns(4)
+            st.caption("対象の移動手段（飛行機 / それ以外を選択）")
+            tm1, tm2 = st.columns(2)
             use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
-            use_shinkansen = tm2.checkbox("新幹線", value=True, key=f"tm_shinkansen_{trip_id}")
-            use_train = tm3.checkbox("電車", value=True, key=f"tm_train_{trip_id}")
-            use_bus = tm4.checkbox("路線バス", value=True, key=f"tm_bus_{trip_id}")
+            use_other_transit = tm2.checkbox(
+                "それ以外（新幹線・電車・路線バス）",
+                value=True,
+                key=f"tm_other_{trip_id}",
+            )
 
             st.caption("移動・航空券オプション（チェックボックス）")
             fo1, fo2, fo3 = st.columns(3)
@@ -782,12 +784,8 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             selected_modes: list[str] = []
             if use_plane:
                 selected_modes.append("飛行機")
-            if use_shinkansen:
-                selected_modes.append("新幹線")
-            if use_train:
-                selected_modes.append("電車")
-            if use_bus:
-                selected_modes.append("路線バス")
+            if use_other_transit:
+                selected_modes.extend(["新幹線", "電車", "路線バス"])
 
             preview_valid = True
             if do_flights and use_plane:
@@ -840,7 +838,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             if not eff_do_flights and not eff_do_hotels:
                 st.error("「移動方法を検索する」または「宿も一緒に検索する」の少なくとも1つにチェックを入れてください。")
             elif eff_do_flights and not selected_modes:
-                st.error("対象の交通手段（飛行機 / 新幹線 / 電車 / 路線バス）を少なくとも1つ選択してください。")
+                st.error("「飛行機」または「それ以外（新幹線・電車・路線バス）」の少なくとも1つを選択してください。")
             elif eff_do_flights and use_plane and not preview_valid:
                 st.error("候補期間を希望泊数以上に設定してから検索してください。")
             elif eff_do_flights and use_plane and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
@@ -1023,6 +1021,39 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                         st.error(str(exc))
 
             st.markdown("##### 移動方法 比較一覧")
+            plane_route = next((r for r in transit_routes if r["mode"] == "飛行機"), None)
+            best_other = next((r for r in transit_routes if r["mode"] != "飛行機"), None)
+            if plane_route and best_other:
+                with st.container(border=True):
+                    st.markdown("**飛行機 vs それ以外（所要時間・金額比較）**")
+                    cmp1, cmp2 = st.columns(2, gap="medium")
+                    cost_diff = best_other["estimated_cost"] - plane_route["estimated_cost"]
+                    time_diff = best_other["duration_minutes"] - plane_route["duration_minutes"]
+                    with cmp1:
+                        st.markdown(f"**飛行機**（{plane_route['route_summary']}）")
+                        st.metric("往復金額", f"¥{plane_route['estimated_cost']:,}")
+                        st.metric("片道所要時間", plane_route["duration_label"])
+                    with cmp2:
+                        st.markdown(
+                            f"**それ以外: {best_other['mode']}**（{best_other['route_summary']}）"
+                        )
+                        st.metric(
+                            "往復金額",
+                            f"¥{best_other['estimated_cost']:,}",
+                            delta=f"飛行機より ¥{abs(cost_diff):,} {'高い' if cost_diff > 0 else '安い'}"
+                            if cost_diff != 0
+                            else "同額",
+                            delta_color="inverse" if cost_diff > 0 else "normal",
+                        )
+                        st.metric(
+                            "片道所要時間",
+                            best_other["duration_label"],
+                            delta=f"飛行機より {abs(time_diff)}分 {'遅い' if time_diff > 0 else '早い'}"
+                            if time_diff != 0
+                            else "同じ",
+                            delta_color="inverse" if time_diff > 0 else "normal",
+                        )
+
             for idx, rt in enumerate(transit_routes, start=1):
                 tc1, tc2, tc3, tc4, tc5 = st.columns([0.5, 1.6, 1.1, 1.0, 1.1])
                 tc1.markdown(f"**#{idx}**")

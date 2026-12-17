@@ -580,8 +580,70 @@ def test_multimodal_transit_routes_sorting_and_priority(
         rendered_md = "\n".join(m.value for m in at.markdown)
         assert "最適な移動経路" in rendered_md
         assert "移動方法 比較一覧" in rendered_md
+        assert any(c.key == f"tm_plane_{tid}" for c in at.checkbox)
+        assert any(c.key == f"tm_other_{tid}" for c in at.checkbox)
 
-        at.button(key=f"apply_best_transit_{tid}").click().run()
-        assert not at.exception
+        # Also verify Flight vs Other side-by-side comparison renders when both are present
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "adults": 1,
+                "total_patterns": 1,
+                "compared_patterns": 1,
+                "candidates": [
+                    {
+                        "outbound_date": start.isoformat(),
+                        "return_date": (start + timedelta(days=2)).isoformat(),
+                        "nights": 2,
+                        "lowest_price": 22000,
+                        "price_level": "typical",
+                        "typical_price_range": [20000, 30000],
+                        "airline": "ANA",
+                        "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                    }
+                ],
+                "cheapest": {
+                    "outbound_date": start.isoformat(),
+                    "return_date": (start + timedelta(days=2)).isoformat(),
+                    "nights": 2,
+                    "lowest_price": 22000,
+                    "price_level": "typical",
+                    "typical_price_range": [20000, 30000],
+                    "airline": "ANA",
+                    "google_flights_url": "https://www.google.com/travel/flights?hl=ja",
+                },
+                "searched_at": "2026-12-17T19:30+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": None,
+            },
+        )
+        both_resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["飛行機", "新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+            },
+        )
+        assert both_resp.status_code == 200
+        at2 = AppTest.from_file(APP_PATH, default_timeout=15)
+        at2.run()
+        at2.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at2.button(key="home_go_plan_btn").click().run()
+        assert not at2.exception
+        rendered_md2 = "\n".join(m.value for m in at2.markdown)
+        assert "飛行機 vs それ以外（所要時間・金額比較）" in rendered_md2
+
+        at2.button(key=f"apply_best_transit_{tid}").click().run()
+        assert not at2.exception
         bookings = tc.get(f"/api/trips/{tid}/bookings").json()
         assert any(b["type"] == "新幹線" for b in bookings)
