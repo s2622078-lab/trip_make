@@ -33,17 +33,18 @@ def _read_setting(key: str, default: str = "") -> str:
     if env_val is not None and env_val.strip():
         return env_val.strip()
 
-    try:
-        if "streamlit" in sys.modules:
-            import streamlit as st
-            from streamlit.runtime.scriptrunner import get_script_run_ctx
+    if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            if "streamlit" in sys.modules:
+                import streamlit as st
+                from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-            if get_script_run_ctx() is not None:
-                val = st.secrets.get(key, "")
-                if val is not None and str(val).strip():
-                    return str(val).strip()
-    except Exception:
-        pass
+                if get_script_run_ctx() is not None:
+                    val = st.secrets.get(key, "")
+                    if val is not None and str(val).strip():
+                        return str(val).strip()
+        except Exception:
+            pass
 
     return default
 

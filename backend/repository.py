@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,26 @@ from urllib.parse import quote
 import httpx
 
 from backend.config import SupabaseSettings, generate_share_code, get_supabase_settings
-from backend.db import db_session, get_uploads_dir, init_db
+from backend.db import db_session, get_db_path, get_uploads_dir, init_db
 
 SAFE_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+_SQLITE_INIT_LOCK = threading.Lock()
+_SQLITE_INITIALIZED_PATHS: set[str] = set()
+_SUPABASE_CLIENT_LOCK = threading.Lock()
+_SUPABASE_POOLED_CLIENTS: dict[tuple[str, str], httpx.Client] = {}
+
+
+def _get_pooled_supabase_client(settings: SupabaseSettings) -> httpx.Client:
+    key = (settings.url, settings.key)
+    with _SUPABASE_CLIENT_LOCK:
+        client = _SUPABASE_POOLED_CLIENTS.get(key)
+        if client is None or client.is_closed:
+            client = httpx.Client(
+                timeout=30.0,
+                limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            )
+            _SUPABASE_POOLED_CLIENTS[key] = client
+        return client
 
 
 class StorageRepositoryError(RuntimeError):
@@ -76,7 +94,12 @@ class SqliteRepository:
     mode = "sqlite"
 
     def __init__(self) -> None:
-        init_db()
+        db_path = get_db_path()
+        key = str(db_path.resolve())
+        with _SQLITE_INIT_LOCK:
+            if key not in _SQLITE_INITIALIZED_PATHS or not db_path.is_file():
+                init_db()
+                _SQLITE_INITIALIZED_PATHS.add(key)
 
     # --- Trips ---
     def _attach_headers(self, conn, trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -724,6 +747,20 @@ class SupabaseRepository:
         self.settings = settings
         self.transport = transport
 
+    def _http_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        timeout: float = 20.0,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        if self.transport is not None:
+            with httpx.Client(timeout=timeout, transport=self.transport) as client:
+                return client.request(method, url, **kwargs)
+        client = _get_pooled_supabase_client(self.settings)
+        return client.request(method, url, timeout=timeout, **kwargs)
+
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
             "apikey": self.settings.key,
@@ -747,14 +784,14 @@ class SupabaseRepository:
             extra["Prefer"] = prefer
         url = f"{self.settings.url}/rest/v1/{table}"
         try:
-            with httpx.Client(timeout=20.0, transport=self.transport) as client:
-                resp = client.request(
-                    method,
-                    url,
-                    params=params,
-                    json=json_body,
-                    headers=self._headers(extra),
-                )
+            resp = self._http_request(
+                method,
+                url,
+                timeout=20.0,
+                params=params,
+                json=json_body,
+                headers=self._headers(extra),
+            )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
                 f"Supabaseへの通信に失敗しました: {exc}"
@@ -1051,8 +1088,9 @@ class SupabaseRepository:
             }
         )
         try:
-            with httpx.Client(timeout=30.0, transport=self.transport) as client:
-                resp = client.post(url, content=raw_bytes, headers=headers)
+            resp = self._http_request(
+                "POST", url, timeout=30.0, content=raw_bytes, headers=headers
+            )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
                 f"Supabase Storageへのアップロードに失敗しました: {exc}"
@@ -1066,8 +1104,7 @@ class SupabaseRepository:
         encoded_path = "/".join(quote(seg, safe="") for seg in rel_path.split("/"))
         url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
         try:
-            with httpx.Client(timeout=15.0, transport=self.transport) as client:
-                client.delete(url, headers=self._headers())
+            self._http_request("DELETE", url, timeout=15.0, headers=self._headers())
         except httpx.RequestError:
             pass
 
@@ -1124,13 +1161,12 @@ class SupabaseRepository:
         auth_url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
         pub_url = f"{self.settings.url}/storage/v1/object/public/{self.settings.storage_bucket}/{encoded_path}"
         try:
-            with httpx.Client(timeout=20.0, transport=self.transport) as client:
-                resp = client.get(auth_url, headers=self._headers())
-                if resp.status_code == 200:
-                    return resp.content
-                resp_pub = client.get(pub_url)
-                if resp_pub.status_code == 200:
-                    return resp_pub.content
+            resp = self._http_request("GET", auth_url, timeout=20.0, headers=self._headers())
+            if resp.status_code == 200:
+                return resp.content
+            resp_pub = self._http_request("GET", pub_url, timeout=20.0)
+            if resp_pub.status_code == 200:
+                return resp_pub.content
         except httpx.RequestError:
             return None
         return None
