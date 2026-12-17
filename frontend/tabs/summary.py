@@ -26,16 +26,16 @@ from frontend.tabs.dialogs import (
 )
 
 TEMPLATE_OPTIONS = {
-    "poster": "王道ポスター型（カラーパレット）",
-    "gradient": "グラデーション・アート型",
-    "newspaper": "モダン新聞型・写真日記",
-    "black_grid": "黒枠シンプルグリッド",
+    "poster": "ポスター型",
+    "gradient": "カラー背景",
+    "newspaper": "旅行日記新聞",
+    "black_grid": "黒枠グリッド",
 }
 
 BORDER_SIZE_OPTIONS = {
     "thin": "細め (8px)",
-    "medium": "標準 (18px)",
-    "thick": "太め (32px)",
+    "medium": "標準 (32px)",
+    "thick": "太め (48px)",
 }
 
 
@@ -339,7 +339,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             with hs_c2:
                 st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
                 if st.button(
-                    "ヘッダーを更新",
+                    "ヘッダーを戻す",
                     key=f"apply_header_photo_btn_{trip_id}",
                     type="primary",
                     use_container_width=True,
@@ -573,7 +573,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     st.caption("写真をタップして拡大表示・選択できます。")
             with gf_r:
                 if st.button(
-                    f"コラージュを作成（{len(selected_photo_ids)}枚）"
+                    f"コラージュを作成に進む（{len(selected_photo_ids)}枚）"
                     if selected_photo_ids
                     else "コラージュを作成",
                     key=f"gallery_create_collage_btn_{trip_id}",
