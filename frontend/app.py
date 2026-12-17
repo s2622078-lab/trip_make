@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import base64
 import html
+import json
+import os
+import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -12,6 +15,7 @@ from typing import Any
 import pydeck as pdk
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -229,6 +233,80 @@ def _render_sidebar_home_button() -> None:
         _navigate_to(PAGE_HOME, clear_summary_trip=True)
 
 
+def _is_isolated_session_mode(is_cloud_mode: bool) -> bool:
+    """Enforce per-browser trip isolation everywhere except legacy non-cloud pytest runs."""
+    if is_cloud_mode:
+        return True
+    forced = os.environ.get("TRIP_MAKE_ISOLATED_SESSIONS", "").strip().lower()
+    if forced in ("1", "true", "yes"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    return True
+
+
+_VALID_SHARE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+
+
+def _read_cookie(name: str) -> str:
+    """Safely read a browser cookie via st.context.cookies (returns '' in AppTest/unsupported contexts)."""
+    try:
+        cookies = getattr(st.context, "cookies", None)
+        if cookies is not None:
+            val = cookies.get(name, "")
+            if isinstance(val, str):
+                return val.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_share_codes_csv(raw: str) -> list[str]:
+    codes: list[str] = []
+    for part in raw.split(","):
+        clean = part.strip().upper()
+        if clean and _VALID_SHARE_CODE_RE.match(clean) and clean not in codes:
+            codes.append(clean)
+    return codes
+
+
+def _persist_share_cookies(
+    known_share_ids: list[str], selected_share_code: str
+) -> None:
+    """Persist allowed share codes & active selection in browser cookies across reloads."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    shares_csv = ",".join(known_share_ids)
+    state_sig = (shares_csv, selected_share_code)
+    if st.session_state.get("_synced_cookie_state") == state_sig:
+        return
+    st.session_state["_synced_cookie_state"] = state_sig
+
+    shares_js = json.dumps(shares_csv)
+    selected_js = json.dumps(selected_share_code)
+    components.html(
+        f"""
+        <script>
+          (function() {{
+            var maxAge = 60 * 60 * 24 * 365;
+            var c1 = "tm_share_ids=" + encodeURIComponent({shares_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
+            var c2 = "tm_selected_share=" + encodeURIComponent({selected_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
+            try {{
+              window.parent.document.cookie = c1;
+              window.parent.document.cookie = c2;
+            }} catch (e) {{}}
+            try {{
+              document.cookie = c1;
+              document.cookie = c2;
+            }} catch (e) {{}}
+          }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def _register_known_share_id(share_id: str | None) -> None:
     if not share_id:
         return
@@ -248,7 +326,7 @@ def _sync_query_params(
     if trip_map is None:
         trip_map = st.session_state.get("_active_trip_map")
     if is_cloud_mode is None:
-        is_cloud_mode = bool(st.session_state.get("_is_cloud_mode"))
+        is_cloud_mode = bool(st.session_state.get("_is_isolated_mode") or st.session_state.get("_is_cloud_mode"))
 
     page = st.session_state.get("current_page", PAGE_HOME)
     st.query_params["page"] = page
@@ -515,17 +593,23 @@ def main() -> None:
 
     info = client.storage_info()
     is_cloud_mode = info.get("storage_mode") == "supabase"
+    is_isolated_mode = _is_isolated_session_mode(is_cloud_mode)
     st.session_state["_is_cloud_mode"] = is_cloud_mode
+    st.session_state["_is_isolated_mode"] = is_isolated_mode
     client.set_cloud_ttl(60.0 if is_cloud_mode else None)
     client.sync_revisions()
 
     if "known_share_ids" not in st.session_state:
+        from urllib.parse import unquote
+
         initial_ids: list[str] = []
-        qp_shares = st.query_params.get("shares", "")
-        for code in qp_shares.split(","):
-            clean = code.strip().upper()
-            if clean and clean not in initial_ids:
-                initial_ids.append(clean)
+        for raw_src in (
+            unquote(_read_cookie("tm_share_ids")),
+            st.query_params.get("shares", ""),
+        ):
+            for code in _parse_share_codes_csv(raw_src):
+                if code not in initial_ids:
+                    initial_ids.append(code)
         st.session_state["known_share_ids"] = initial_ids
 
     incoming_share = st.query_params.get("share", "").strip()
@@ -546,7 +630,7 @@ def main() -> None:
             st.session_state["_last_handled_share"] = incoming_share
 
     try:
-        if is_cloud_mode:
+        if is_isolated_mode:
             trips = client.list_trips(
                 share_ids=st.session_state.get("known_share_ids", [])
             )
@@ -565,6 +649,23 @@ def main() -> None:
     if "selected_trip_id" not in st.session_state:
         if qp_trip_raw and qp_trip_raw.isdigit() and int(qp_trip_raw) in trip_map:
             st.session_state["selected_trip_id"] = int(qp_trip_raw)
+        else:
+            from urllib.parse import unquote
+
+            cookie_selected = unquote(_read_cookie("tm_selected_share")).strip().upper()
+            target_code = incoming_share.upper() or cookie_selected
+            if target_code:
+                matched_trip = next(
+                    (
+                        t
+                        for t in trips
+                        if (t.get("share_code") or t.get("share_id") or "").upper()
+                        == target_code
+                    ),
+                    None,
+                )
+                if matched_trip is not None:
+                    st.session_state["selected_trip_id"] = matched_trip["id"]
 
     qp_sum = st.query_params.get("summary_trip")
     if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
@@ -574,6 +675,21 @@ def main() -> None:
     selected_id: int | None = current_id if current_id in trip_map else None
     if selected_id is None and "trip" in st.query_params:
         st.query_params.pop("trip", None)
+
+    if is_isolated_mode:
+        # Keep URL query params & browser cookies synchronized on every render so page reloads never lose plans.
+        _sync_query_params(trip_map, is_cloud_mode=True)
+        selected_code = ""
+        if selected_id is not None and selected_id in trip_map:
+            selected_code = (
+                trip_map[selected_id].get("share_code")
+                or trip_map[selected_id].get("share_id")
+                or ""
+            ).strip()
+        _persist_share_cookies(
+            st.session_state.get("known_share_ids", []),
+            selected_code,
+        )
 
     with st.sidebar:
         _render_sidebar_home_button()
@@ -820,13 +936,23 @@ def main() -> None:
         )
     elif current_page == PAGE_PLAN:
         if trip is None:
-            trip = _ensure_default_trip(client)
+            if trips:
+                trip = trips[0]
+                st.session_state["selected_trip_id"] = trip["id"]
+                _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
+            else:
+                trip = _ensure_default_trip(client)
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
         _render_plan_route_map(trip)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
-            trip = _ensure_default_trip(client)
+            if trips:
+                trip = trips[0]
+                st.session_state["selected_trip_id"] = trip["id"]
+                _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
+            else:
+                trip = _ensure_default_trip(client)
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         _render_back_home_bar("Wish", key_suffix="wishlist")
         render_wishlist_tab(client, trip, on_navigate=_navigate_to)
