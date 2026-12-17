@@ -6,11 +6,13 @@ import base64
 import html
 from collections import defaultdict
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
 
 import streamlit as st
 import streamlit.components.v1 as components
+from PIL import Image, ImageOps
 
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
@@ -38,7 +40,7 @@ def render_home_header(
     """Render the top-level 'trip make' page header without emojis."""
     visited_codes = {v["region_code"] for v in all_visited}
     st.markdown(
-        """
+        f"""
         <style>
           .tm-page-header {{
             display: flex;
@@ -379,23 +381,41 @@ def _inject_home_styles() -> None:
         st.markdown(f"<style>{plan_icon_css}{wish_icon_css}</style>", unsafe_allow_html=True)
 
 
-def _photo_data_uri(client: ApiClient, photo: dict[str, Any]) -> str | None:
-    """Fetch photo bytes and convert into a base64 data URI for card cover rendering."""
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_thumbnail_data_uri(_client: ApiClient, image_url: str, filename: str) -> str | None:
+    """Fetch photo bytes once, downscale to a lightweight JPEG thumbnail, and cache."""
     try:
-        raw = client.fetch_photo_bytes(photo["image_url"])
+        raw = _client.fetch_photo_bytes(image_url)
     except ApiClientError:
         return None
     if not raw:
         return None
-    fname = (photo.get("original_filename") or "").lower()
-    if fname.endswith(".png"):
-        mime = "image/png"
-    elif fname.endswith(".webp"):
-        mime = "image/webp"
-    else:
-        mime = "image/jpeg"
-    encoded = base64.b64encode(raw).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
+    try:
+        with Image.open(BytesIO(raw)) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            elif img.mode == "L":
+                img = img.convert("RGB")
+            img.thumbnail((480, 360))
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=75, optimize=True)
+            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{encoded}"
+    except Exception:
+        fname = filename.lower()
+        mime = "image/png" if fname.endswith(".png") else ("image/webp" if fname.endswith(".webp") else "image/jpeg")
+        encoded = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+
+
+def _photo_data_uri(client: ApiClient, photo: dict[str, Any]) -> str | None:
+    """Return a cached lightweight thumbnail data URI for card cover rendering."""
+    return _cached_thumbnail_data_uri(
+        client,
+        photo["image_url"],
+        photo.get("original_filename") or "",
+    )
 
 
 def _build_gallery_card_html(
@@ -554,7 +574,13 @@ def _render_summary_and_map_section(
                     t_photos = client.list_photos(tid)
                 except ApiClientError:
                     t_photos = []
-                cover_uri = _photo_data_uri(client, t_photos[0]) if t_photos else None
+                header_photo = (
+                    next((p for p in t_photos if p["id"] == t.get("header_photo_id")), None)
+                    if t.get("header_photo_id")
+                    else None
+                )
+                cover_photo = header_photo or (t_photos[0] if t_photos else None)
+                cover_uri = _photo_data_uri(client, cover_photo) if cover_photo else None
                 visited_names = list(dict.fromkeys(regions_by_trip.get(tid, [])))
 
                 with cols[idx % 2]:

@@ -251,6 +251,7 @@ def render_japan_map_html(
           align-items: center;
           margin-bottom: {legend_mb};
           font-size: {legend_fs};
+          color: #FFFFFF;
         }}
         .legend-item {{
           display: flex;
