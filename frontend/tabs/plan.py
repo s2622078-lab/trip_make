@@ -9,6 +9,7 @@ import streamlit as st
 
 from backend.services.flight_search import (
     build_google_flights_url,
+    build_google_hotels_url,
     generate_flight_date_pairs,
 )
 from frontend.api_client import ApiClient, ApiClientError
@@ -253,13 +254,19 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
     saved_flights = trip.get("flight_search_results") or st.session_state.get(
         f"fs_last_result_{trip_id}"
     )
+    saved_hotel_search = (
+        saved_flights.get("hotel_search") if isinstance(saved_flights, dict) else None
+    )
     has_saved_flights = isinstance(saved_flights, dict) and bool(saved_flights.get("candidates"))
+    has_saved_hotels = isinstance(saved_hotel_search, dict) and bool(
+        saved_hotel_search.get("properties")
+    )
     est_price = trip.get("estimated_flight_price")
     flight_badge = f"（採用航空券: ¥{est_price:,}）" if est_price is not None else ""
 
     with st.expander(
         f"最安値の移動方法・宿 自動提案{flight_badge}",
-        expanded=not (has_transport and has_lodging) or has_saved_flights,
+        expanded=not (has_transport and has_lodging) or has_saved_flights or has_saved_hotels,
     ):
         with st.container(border=True):
             c1, c2, c3 = st.columns([1.4, 1.8, 1.2])
@@ -342,6 +349,47 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
 
         with col_lo:
             st.markdown("#### 最安の宿タイプ")
+            if has_saved_hotels:
+                ch_h = saved_hotel_search.get("cheapest") or (
+                    saved_hotel_search.get("properties") or [None]
+                )[0]
+                if ch_h:
+                    with st.container(border=True):
+                        h_price = ch_h.get("total_rate") or ch_h.get("rate_per_night")
+                        price_txt = f"**¥{h_price:,}**" if h_price is not None else "価格要確認"
+                        rating_txt = (
+                            f" | ★{ch_h['overall_rating']}"
+                            if ch_h.get("overall_rating") is not None
+                            else ""
+                        )
+                        st.markdown(f"**SerpApiおすすめ宿 | {ch_h['name']}**")
+                        st.markdown(
+                            f"目安 {price_txt}{rating_txt}（{saved_hotel_search['check_in_date']}〜{saved_hotel_search['check_out_date']}）"
+                        )
+                        hb1, hb2 = st.columns(2)
+                        hb1.link_button("詳細を見る", ch_h["link"], use_container_width=True)
+                        if hb2.button(
+                            "予約に仮登録",
+                            key=f"rec_add_serp_hotel_{trip_id}",
+                            use_container_width=True,
+                        ):
+                            try:
+                                client.create_booking(
+                                    trip_id,
+                                    {
+                                        "type": "宿",
+                                        "title": ch_h["name"],
+                                        "cost": int(h_price or 0),
+                                        "booking_url": ch_h["link"],
+                                        "memo": f"SerpApi宿検索 ({saved_hotel_search['check_in_date']}〜{saved_hotel_search['check_out_date']})",
+                                        "date": saved_hotel_search["check_in_date"],
+                                        "day_number": 1,
+                                    },
+                                )
+                                st.toast(f"「{ch_h['name']}」を宿予約に仮登録しました。")
+                                st.rerun()
+                            except ApiClientError as exc:
+                                st.error(str(exc))
             for idx, opt in enumerate(rec["lodging_options"]):
                 badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
                 with st.container(border=True):
@@ -446,15 +494,22 @@ def _format_searched_at(raw: str | None) -> str:
 
 
 def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
-    """Render SerpApi Google Flights cheapest-date search inside 最安値の移動方法・宿 自動提案."""
+    """Render SerpApi Google Flights & Hotels conditional search inside 最安値の移動方法・宿 自動提案."""
     trip_id = trip["id"]
     saved_results = trip.get("flight_search_results") or st.session_state.get(
         f"fs_last_result_{trip_id}"
     )
-    has_saved = isinstance(saved_results, dict) and bool(saved_results.get("candidates"))
+    saved_hotel_search = (
+        saved_results.get("hotel_search") if isinstance(saved_results, dict) else None
+    )
+    has_saved_flights = isinstance(saved_results, dict) and bool(saved_results.get("candidates"))
+    has_saved_hotels = isinstance(saved_hotel_search, dict) and bool(
+        saved_hotel_search.get("properties")
+    )
+    has_saved = has_saved_flights or has_saved_hotels
     est_price = trip.get("estimated_flight_price")
 
-    st.markdown("#### 航空券・最安日程検索（SerpApi Google Flights）")
+    st.markdown("#### 航空券・宿 条件付き最安検索（SerpApi）")
     if True:
         today = date.today()
         raw_start = date.fromisoformat(trip["start_window"])
@@ -478,8 +533,73 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             if isinstance(saved_results, dict) and saved_results.get("adults")
             else 1
         )
+        def_hotel_q = (
+            saved_hotel_search.get("query")
+            if isinstance(saved_hotel_search, dict) and saved_hotel_search.get("query")
+            else (trip.get("destination") or "東京")
+        )
 
         with st.form(f"flight_search_form_{trip_id}"):
+            st.markdown("**1. 検索対象 & チェックボックス条件**")
+            tg1, tg2 = st.columns(2)
+            do_flights = tg1.checkbox(
+                "航空券を検索する",
+                value=True,
+                key=f"fs_do_flights_{trip_id}",
+            )
+            do_hotels = tg2.checkbox(
+                "宿も一緒に検索する",
+                value=True,
+                key=f"fs_do_hotels_{trip_id}",
+            )
+
+            st.caption("航空券オプション（チェックボックス）")
+            fo1, fo2, fo3 = st.columns(3)
+            nonstop_only = fo1.checkbox(
+                "直行便のみ",
+                value=False,
+                key=f"fs_nonstop_{trip_id}",
+            )
+            carry_on_bags = fo2.checkbox(
+                "機内持ち込み手荷物あり",
+                value=False,
+                key=f"fs_bags_{trip_id}",
+            )
+            flex_in = fo3.checkbox(
+                "前後±1泊も比較する",
+                value=False,
+                key=f"fs_flex_{trip_id}",
+            )
+
+            st.caption("宿オプション（チェックボックス）")
+            ho1, ho2, ho3, ho4, ho5 = st.columns(5)
+            h_free_cancel = ho1.checkbox(
+                "無料キャンセル可",
+                value=False,
+                key=f"hs_free_cancel_{trip_id}",
+            )
+            h_wifi = ho2.checkbox(
+                "無料Wi-Fi",
+                value=False,
+                key=f"hs_wifi_{trip_id}",
+            )
+            h_breakfast = ho3.checkbox(
+                "朝食無料",
+                value=False,
+                key=f"hs_breakfast_{trip_id}",
+            )
+            h_parking = ho4.checkbox(
+                "無料駐車場",
+                value=False,
+                key=f"hs_parking_{trip_id}",
+            )
+            h_spa = ho5.checkbox(
+                "スパ・温泉",
+                value=False,
+                key=f"hs_spa_{trip_id}",
+            )
+
+            st.markdown("**2. 基本パラメータ & 詳細条件**")
             fc1, fc2, fc3, fc4 = st.columns([1.0, 1.0, 1.0, 1.0])
             dep_code = fc1.text_input(
                 "出発空港 (IATA 3文字)",
@@ -510,7 +630,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"fs_adults_{trip_id}",
             )
 
-            dc1, dc2, dc3, dc4 = st.columns([1.2, 1.2, 1.3, 1.0])
+            dc1, dc2, dc3, dc4 = st.columns([1.1, 1.1, 1.1, 0.9])
             start_d = dc1.date_input(
                 "候補期間（開始）",
                 value=def_start,
@@ -523,10 +643,17 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 min_value=today,
                 key=f"fs_end_{trip_id}",
             )
-            flex_in = dc3.checkbox(
-                "前後±1泊も比較する",
-                value=False,
-                key=f"fs_flex_{trip_id}",
+            travel_class_opts = {
+                "エコノミー": 1,
+                "プレミアムエコノミー": 2,
+                "ビジネス": 3,
+                "ファースト": 4,
+            }
+            travel_class_lbl = dc3.selectbox(
+                "座席クラス",
+                options=list(travel_class_opts.keys()),
+                index=0,
+                key=f"fs_class_{trip_id}",
             )
             max_cand = dc4.selectbox(
                 "比較上限",
@@ -535,24 +662,82 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 key=f"fs_max_{trip_id}",
             )
 
+            fp1, fp2 = st.columns([1.2, 1.2])
+            stops_opts = {"指定なし": 0, "1回以下": 2, "2回以下": 3}
+            stops_lbl = fp1.selectbox(
+                "乗り継ぎ上限（直行便のみOFF時）",
+                options=list(stops_opts.keys()),
+                index=0,
+                key=f"fs_stops_{trip_id}",
+            )
+            flight_max_p = fp2.number_input(
+                "航空券上限予算 (円 / 0=指定なし)",
+                min_value=0,
+                step=5000,
+                value=0,
+                key=f"fs_max_price_{trip_id}",
+            )
+
+            hp1, hp2, hp3, hp4, hp5 = st.columns([1.3, 1.1, 1.0, 1.0, 1.1])
+            hotel_q = hp1.text_input(
+                "宿泊エリア・キーワード",
+                value=def_hotel_q,
+                placeholder="例: 札幌駅 / 祇園",
+                key=f"hs_query_{trip_id}",
+            )
+            hotel_max_p = hp2.number_input(
+                "宿1泊上限 (円 / 0=無制限)",
+                min_value=0,
+                step=2000,
+                value=0,
+                key=f"hs_max_price_{trip_id}",
+            )
+            rating_opts = {"指定なし": None, "3.5以上": 7, "4.0以上": 8, "4.5以上": 9}
+            rating_lbl = hp3.selectbox(
+                "宿の最低評価",
+                options=list(rating_opts.keys()),
+                index=0,
+                key=f"hs_rating_{trip_id}",
+            )
+            class_opts = {"指定なし": None, "3つ星以上": "3,4,5", "4つ星以上": "4,5", "5つ星": "5"}
+            class_lbl = hp4.selectbox(
+                "ホテルランク",
+                options=list(class_opts.keys()),
+                index=0,
+                key=f"hs_class_{trip_id}",
+            )
+            sort_opts = {"料金が安い順": 3, "評価が高い順": 8, "レビュー数順": 13}
+            sort_lbl = hp5.selectbox(
+                "宿の並び順",
+                options=list(sort_opts.keys()),
+                index=0,
+                key=f"hs_sort_{trip_id}",
+            )
+
             preview_valid = True
-            try:
-                sampled_preview, total_preview = generate_flight_date_pairs(
-                    start_d,
-                    end_d,
-                    int(nights_in),
-                    flexible_nights=bool(flex_in),
-                    max_candidates=int(max_cand),
-                )
-                if total_preview > len(sampled_preview):
-                    st.caption(
-                        f"※API消費を抑えるため、全{total_preview}パターン中 {len(sampled_preview)}パターンを均等抽出して比較します。"
+            if do_flights:
+                try:
+                    sampled_preview, total_preview = generate_flight_date_pairs(
+                        start_d,
+                        end_d,
+                        int(nights_in),
+                        flexible_nights=bool(flex_in),
+                        max_candidates=int(max_cand),
                     )
-                else:
-                    st.caption(f"比較対象: 全{total_preview}パターン（API消費: {total_preview}回）")
-            except ValueError as exc:
-                preview_valid = False
-                st.warning(str(exc))
+                    hotel_note = " ＋ 宿1回" if do_hotels else ""
+                    if total_preview > len(sampled_preview):
+                        st.caption(
+                            f"※API消費を抑えるため、全{total_preview}パターン中 {len(sampled_preview)}パターンを均等抽出して比較します{hotel_note}。"
+                        )
+                    else:
+                        st.caption(
+                            f"比較対象: 全{total_preview}パターン（API消費: 航空券{total_preview}回{hotel_note}）"
+                        )
+                except ValueError as exc:
+                    preview_valid = False
+                    st.warning(str(exc))
+            elif do_hotels:
+                st.caption("宿のみ検索（API消費: 1回）")
 
             b_col1, b_col2 = st.columns([1.5, 1.5])
             run_search = b_col1.form_submit_button(
@@ -567,17 +752,29 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             )
 
         if run_search or force_refresh:
-            if not preview_valid:
+            if not do_flights and not do_hotels:
+                st.error("「航空券を検索する」または「宿も一緒に検索する」の少なくとも1つにチェックを入れてください。")
+            elif do_flights and not preview_valid:
                 st.error("候補期間を希望泊数以上に設定してから検索してください。")
-            elif len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha():
+            elif do_flights and (len(dep_code) != 3 or not dep_code.isalpha() or len(arr_code) != 3 or not arr_code.isalpha()):
                 st.error("出発空港・到着空港は3文字のアルファベット（IATAコード: 例 HND, CTS）で入力してください。")
             else:
+                amenities_ids: list[int] = []
+                if h_wifi:
+                    amenities_ids.append(35)
+                if h_breakfast:
+                    amenities_ids.append(9)
+                if h_parking:
+                    amenities_ids.append(1)
+                if h_spa:
+                    amenities_ids.append(10)
+
                 try:
                     res = client.search_flights(
                         trip_id,
                         {
-                            "departure_id": dep_code,
-                            "arrival_id": arr_code,
+                            "departure_id": dep_code if len(dep_code) == 3 else "HND",
+                            "arrival_id": arr_code if len(arr_code) == 3 else "CTS",
                             "start_date": start_d.isoformat(),
                             "end_date": end_d.isoformat(),
                             "nights": int(nights_in),
@@ -585,19 +782,46 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "flexible_nights": bool(flex_in),
                             "max_candidates": int(max_cand),
                             "force_refresh": bool(force_refresh),
+                            "search_flights": bool(do_flights),
+                            "nonstop_only": bool(nonstop_only),
+                            "stops": None if nonstop_only else (stops_opts[stops_lbl] or None),
+                            "carry_on_bags": bool(carry_on_bags),
+                            "travel_class": travel_class_opts[travel_class_lbl],
+                            "flight_max_price": int(flight_max_p) if flight_max_p > 0 else None,
+                            "search_hotels": bool(do_hotels),
+                            "hotel_query": hotel_q.strip(),
+                            "hotel_free_cancellation": bool(h_free_cancel),
+                            "hotel_amenities": amenities_ids,
+                            "hotel_max_price": int(hotel_max_p) if hotel_max_p > 0 else None,
+                            "hotel_min_rating": rating_opts[rating_lbl],
+                            "hotel_class": class_opts[class_lbl],
+                            "hotel_sort_by": sort_opts[sort_lbl],
                         },
                     )
-                    if res.get("candidates"):
+                    got_flights = bool(res.get("candidates"))
+                    got_hotels = bool((res.get("hotel_search") or {}).get("properties"))
+                    if got_flights or got_hotels:
                         st.session_state[f"fs_last_result_{trip_id}"] = res
                         st.session_state.pop(f"fs_error_{trip_id}", None)
-                        st.toast("航空券の最安候補を保存しました。")
+                        if res.get("error") or (res.get("hotel_search") or {}).get("error"):
+                            st.toast("一部取得できた検索結果を保存しました。")
+                        else:
+                            st.toast("航空券・宿の検索結果を保存しました。")
                         st.rerun()
                     else:
+                        hotel_err = (res.get("hotel_search") or {}).get("error")
+                        combined_err = " / ".join(
+                            msg for msg in (res.get("error"), hotel_err) if msg
+                        ) or "検索結果を取得できませんでした。"
                         st.session_state[f"fs_error_{trip_id}"] = {
-                            "error": res.get("error") or "航空券情報を取得できませんでした。",
+                            "error": combined_err,
                             "fallback_url": res.get("fallback_url")
                             or build_google_flights_url(
                                 dep_code, arr_code, start_d, end_d, int(adults_in)
+                            ),
+                            "hotel_fallback_url": (res.get("hotel_search") or {}).get("fallback_url")
+                            or build_google_hotels_url(
+                                hotel_q, start_d, start_d + timedelta(days=int(nights_in)), int(adults_in)
                             ),
                         }
                 except ApiClientError as exc:
@@ -606,17 +830,26 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                         "fallback_url": build_google_flights_url(
                             dep_code, arr_code, start_d, end_d, int(adults_in)
                         ),
+                        "hotel_fallback_url": build_google_hotels_url(
+                            hotel_q, start_d, start_d + timedelta(days=int(nights_in)), int(adults_in)
+                        ),
                     }
 
         last_err = st.session_state.get(f"fs_error_{trip_id}")
         if last_err:
             st.error(last_err["error"])
-            fb1, fb2 = st.columns([1.4, 2.0])
+            fb1, fb_h, fb2 = st.columns([1.2, 1.2, 2.0])
             fb1.link_button(
                 "Google Flights で直接検索",
                 last_err["fallback_url"],
                 use_container_width=True,
             )
+            if last_err.get("hotel_fallback_url"):
+                fb_h.link_button(
+                    "Google Hotels で直接検索",
+                    last_err["hotel_fallback_url"],
+                    use_container_width=True,
+                )
             with fb2.form(f"fs_manual_price_form_{trip_id}"):
                 mc1, mc2 = st.columns([1.6, 1.0])
                 manual_price = mc1.number_input(
@@ -636,7 +869,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     except ApiClientError as exc:
                         st.error(str(exc))
 
-        if has_saved:
+        if has_saved_flights:
             candidates = saved_results.get("candidates") or []
             cheapest = saved_results.get("cheapest") or candidates[0]
             searched_at_txt = _format_searched_at(
@@ -693,7 +926,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     except ApiClientError as exc:
                         st.error(str(exc))
 
-            st.markdown("##### 比較候補一覧")
+            st.markdown("##### 航空券 比較候補一覧")
             for idx, cand in enumerate(candidates[:5], start=1):
                 r1, r2, r3, r4, r5 = st.columns([0.5, 2.2, 0.8, 1.1, 1.2])
                 r1.markdown(f"**#{idx}**")
@@ -712,6 +945,69 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             st.caption(
                 f"{searched_at_txt} | ※価格は検索時点の概算であり、予約時に変動する可能性があります。"
             )
+
+        if has_saved_hotels:
+            props = saved_hotel_search.get("properties") or []
+            st.markdown(
+                f"##### 宿 検索結果一覧（{saved_hotel_search['query']} / {saved_hotel_search['check_in_date']} 〜 {saved_hotel_search['check_out_date']}）"
+            )
+            for idx, prop in enumerate(props[:5], start=1):
+                h_total = prop.get("total_rate")
+                h_night = prop.get("rate_per_night")
+                cost_val = h_total if h_total is not None else (h_night or 0)
+                price_str = (
+                    f"合計 ¥{h_total:,}"
+                    if h_total is not None
+                    else (f"1泊 ¥{h_night:,}" if h_night is not None else "価格要確認")
+                )
+                badges: list[str] = []
+                if prop.get("hotel_class"):
+                    badges.append(f"{prop['hotel_class']}つ星")
+                if prop.get("overall_rating") is not None:
+                    badges.append(f"★{prop['overall_rating']}")
+                if prop.get("free_cancellation"):
+                    badges.append("無料キャンセル")
+                badge_txt = " / ".join(badges) if badges else "-"
+
+                hc1, hc2, hc3, hc4, hc5 = st.columns([0.5, 2.1, 1.3, 1.0, 1.1])
+                hc1.markdown(f"**#{idx}**")
+                hc2.markdown(f"**{prop['name']}**")
+                hc3.markdown(f"{price_str}（{badge_txt}）")
+                hc4.link_button("詳細", prop["link"], use_container_width=True)
+                if hc5.button(
+                    "予約に仮登録",
+                    key=f"hs_add_booking_{trip_id}_{idx}",
+                    use_container_width=True,
+                ):
+                    try:
+                        client.create_booking(
+                            trip_id,
+                            {
+                                "type": "宿",
+                                "title": prop["name"],
+                                "cost": int(cost_val),
+                                "booking_url": prop["link"],
+                                "memo": f"SerpApi宿検索 ({badge_txt})",
+                                "date": saved_hotel_search["check_in_date"],
+                                "day_number": 1,
+                            },
+                        )
+                        st.toast(f"「{prop['name']}」を宿予約に仮登録しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+            h_searched_txt = _format_searched_at(saved_hotel_search.get("searched_at"))
+            st.caption(
+                f"{h_searched_txt} | ※宿泊料金・空室状況は検索時点の概算であり、予約時に変動する可能性があります。"
+            )
+        elif isinstance(saved_hotel_search, dict) and saved_hotel_search.get("error"):
+            st.warning(f"宿検索: {saved_hotel_search['error']}")
+            if saved_hotel_search.get("fallback_url"):
+                st.link_button(
+                    "Google Hotels で直接検索",
+                    saved_hotel_search["fallback_url"],
+                )
 
 
 def render_plan_page(
