@@ -170,6 +170,19 @@ def _migrate_trips_and_members(conn: sqlite3.Connection) -> None:
     if "header_photo_id" not in cols:
         conn.execute("ALTER TABLE trips ADD COLUMN header_photo_id INTEGER")
 
+    member_cols = {
+    r["name"] for r in conn.execute("PRAGMA table_info(trip_members)").fetchall()
+}
+for col_name, col_def in [
+    ("origin", "TEXT"),
+    ("budget", "INTEGER"),
+    ("estimated_flight_price", "INTEGER"),
+    ("flight_search_results", "TEXT"),
+    ("flight_searched_at", "TEXT"),
+]:
+    if col_name not in member_cols:
+        conn.execute(f"ALTER TABLE trip_members ADD COLUMN {col_name} {col_def}")
+
     rows = conn.execute(
         "SELECT id, share_id, share_code FROM trips"
     ).fetchall()

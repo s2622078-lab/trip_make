@@ -376,6 +376,19 @@ class TripMemberResponse(BaseModel):
     role: str
     joined_at: str
 
+    origin: Optional[str] = None
+    budget: Optional[int] = None
+    estimated_flight_price: Optional[int] = None
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
+
+
+class TripMemberPlanUpdate(BaseModel):
+    origin: Optional[str] = Field(default=None, max_length=100)
+    budget: Optional[int] = Field(default=None, ge=0)
+    estimated_flight_price: Optional[int] = Field(default=None, ge=0)
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
 
 class TripJoinRequest(BaseModel):
     share_code: str = Field(min_length=1, max_length=32)
