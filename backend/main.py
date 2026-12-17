@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import mimetypes
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from backend import revisions
 from backend.config import get_supabase_settings
 from backend.db import get_db_path, init_db
 from backend.repository import (
@@ -50,6 +52,105 @@ app.add_middleware(
 )
 
 
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_READONLY_POST_PATHS = {
+    "/api/wish-items/parse-url",
+    "/api/bookings/parse",
+}
+_TRIP_SUB_RE = re.compile(r"^/api/trips/(\d+)(?:/([a-z-]+))?")
+
+
+def _record_mutation_revisions(method: str, path: str) -> None:
+    if method not in _MUTATING_METHODS:
+        return
+    if method == "POST" and (path in _READONLY_POST_PATHS or path.endswith("/collage")):
+        return
+    if path == "/api/sync/sqlite-to-supabase":
+        revisions.bump("all")
+        return
+    if path == "/api/trips":
+        revisions.bump("trips")
+        return
+    if path == "/api/trips/join":
+        revisions.bump_many(("trips", None), ("members", None), ("share_info", None))
+        return
+    if path.startswith("/api/visited-regions"):
+        revisions.bump("visited_regions")
+        return
+    if path.startswith("/api/wish-items/"):
+        revisions.bump_many(("wish_items", None), ("summary", None), ("recommendations", None))
+        return
+    if path.startswith("/api/bookings/"):
+        revisions.bump_many(("bookings", None), ("summary", None))
+        return
+    if path.startswith("/api/photos/"):
+        revisions.bump_many(("photos", None), ("trips", None))
+        return
+    if path.startswith("/api/collages/"):
+        revisions.bump("collages")
+        return
+
+    match = _TRIP_SUB_RE.match(path)
+    if not match:
+        return
+    trip_id = int(match.group(1))
+    sub = match.group(2)
+    if sub is None:
+        if method == "DELETE":
+            revisions.bump_many(
+                ("trips", None),
+                ("trip", trip_id),
+                ("visited_regions", None),
+                ("photos", trip_id),
+                ("collages", trip_id),
+                ("bookings", trip_id),
+                ("wish_items", trip_id),
+                ("members", trip_id),
+                ("comments", trip_id),
+                ("summary", trip_id),
+                ("date_patterns", trip_id),
+                ("recommendations", trip_id),
+                ("share_info", trip_id),
+            )
+        else:
+            revisions.bump_many(
+                ("trips", None),
+                ("trip", trip_id),
+                ("date_patterns", trip_id),
+                ("summary", trip_id),
+                ("recommendations", trip_id),
+                ("share_info", trip_id),
+            )
+    elif sub == "date-candidates":
+        revisions.bump("date_patterns", trip_id)
+    elif sub == "wish-items":
+        revisions.bump_many(
+            ("wish_items", trip_id),
+            ("summary", trip_id),
+            ("recommendations", trip_id),
+        )
+    elif sub == "bookings":
+        revisions.bump_many(("bookings", trip_id), ("summary", trip_id))
+    elif sub == "photos":
+        revisions.bump_many(("photos", trip_id), ("visited_regions", None))
+    elif sub == "collages":
+        revisions.bump("collages", trip_id)
+    elif sub == "members":
+        revisions.bump_many(("members", trip_id), ("share_info", trip_id))
+    elif sub == "comments":
+        revisions.bump("comments", trip_id)
+    elif sub == "flight-search":
+        revisions.bump_many(("trips", None), ("trip", trip_id))
+
+
+@app.middleware("http")
+async def track_resource_revisions(request: Request, call_next):
+    response = await call_next(request)
+    if response.status_code < 400:
+        _record_mutation_revisions(request.method, request.url.path)
+    return response
+
+
 @app.exception_handler(StorageRepositoryError)
 async def handle_storage_error(_request: Request, exc: StorageRepositoryError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
@@ -58,6 +159,11 @@ async def handle_storage_error(_request: Request, exc: StorageRepositoryError):
 @app.get("/api/health")
 def health_check():
     return {"status": "ok"}
+
+
+@app.get("/api/revisions")
+def get_revisions():
+    return revisions.snapshot()
 
 
 @app.get("/api/storage-info")
@@ -99,7 +205,11 @@ def serve_upload(trip_id: int, filename: str):
     if data is None:
         raise HTTPException(status_code=404, detail="File not found")
     media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    return Response(content=data, media_type=media_type)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 app.include_router(collaboration.router)

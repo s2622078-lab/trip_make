@@ -272,27 +272,82 @@ def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -
     img_resp = client.get(photo["image_url"])
     assert img_resp.status_code == 200
 
-    # Generate all 3 collage templates
-    expected_sizes = {
-        "grid": (1080, 1080),
-        "polaroid": (1080, 1350),
-        "magazine": (1080, 1350),
+    # Generate all 4 new collage templates
+    fixed_size_templates = {
+        "poster": {"date_text": "2026.12.17"},
+        "gradient": {"date_text": "2026.12.15 - 12.17"},
+        "newspaper": {},  # blank user inputs must render cleanly without crashing
     }
-    for tpl, size in expected_sizes.items():
+    for tpl, extra in fixed_size_templates.items():
         col_resp = client.post(
             f"/api/trips/{tid}/collage",
             json={
                 "photo_ids": [photo["id"]],
                 "template": tpl,
-                "theme": "cream",
-                "title": "東京散歩メモリー",
-                "subtitle": "2026.11",
+                **extra,
             },
         )
         assert col_resp.status_code == 200
         assert col_resp.headers["content-type"] == "image/png"
         with Image.open(BytesIO(col_resp.content)) as out_img:
-            assert out_img.size == size
+            assert out_img.size == (1200, 1600)
+
+    # Newspaper template with multi-line Japanese text and per-photo captions
+    news_resp = client.post(
+        f"/api/trips/{tid}/collage",
+        json={
+            "photo_ids": [photo["id"]],
+            "template": "newspaper",
+            "date_text": "2026.12.17",
+            "headline": "年末年始お友達ツアー",
+            "article_body": "朝早く集合して東京駅を出発。\n海辺を歩きながらたくさん写真を撮った一日でした。",
+            "photo_captions": ["駅前の朝焼け"],
+            "footer_memo": "晴れ / 東京",
+        },
+    )
+    assert news_resp.status_code == 200
+    with Image.open(BytesIO(news_resp.content)) as out_img:
+        assert out_img.size == (1200, 1600)
+
+    # Black grid template supports dynamic photo counts & remainder-row full-width stretch
+    extra_photo_ids = [photo["id"]]
+    for idx in range(4):
+        p_buf = BytesIO()
+        Image.new("RGB", (300, 200), color=(40 * idx + 20, 100, 180)).save(
+            p_buf, format="JPEG"
+        )
+        up = client.post(
+            f"/api/trips/{tid}/photos",
+            files={"file": (f"extra_{idx}.jpg", p_buf.getvalue(), "image/jpeg")},
+        )
+        assert up.status_code == 201
+        extra_photo_ids.append(up.json()["id"])
+
+    grid_resp = client.post(
+        f"/api/trips/{tid}/collage",
+        json={
+            "photo_ids": extra_photo_ids,  # 5 photos -> 3x2 grid with 2 stretched photos in last row
+            "template": "black_grid",
+            "border_size": "thick",
+        },
+    )
+    assert grid_resp.status_code == 200
+    with Image.open(BytesIO(grid_resp.content)) as out_img:
+        assert out_img.size[0] == 1200
+        assert out_img.size[1] > 0
+
+    # Newspaper template renders cleanly across 2..5 photos even with blank/fallback texts
+    for count in (2, 3, 4, 5):
+        n_resp = client.post(
+            f"/api/trips/{tid}/collage",
+            json={
+                "photo_ids": extra_photo_ids[:count],
+                "template": "newspaper",
+            },
+        )
+        assert n_resp.status_code == 200
+        with Image.open(BytesIO(n_resp.content)) as out_img:
+            assert out_img.size == (1200, 1600)
 
     # Manual visited region add & delete
     man_resp = client.post(
@@ -580,3 +635,86 @@ def test_trip_summary_header_photo_selection_and_cleanup(client: TestClient) -> 
     assert cleared.status_code == 200
     assert cleared.json()["header_photo_id"] is None
     assert cleared.json()["header_image_url"] is None
+
+
+def test_saved_collages_crud_and_trip_cascade_delete(client: TestClient) -> None:
+    trip1 = client.post(
+        "/api/trips",
+        json={
+            "title": "金沢フォト旅",
+            "origin": "東京",
+            "destination": "金沢",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-05",
+            "nights": 2,
+            "budget": 50000,
+        },
+    ).json()
+    trip2 = client.post(
+        "/api/trips",
+        json={
+            "title": "箱根温泉旅",
+            "origin": "東京",
+            "destination": "箱根",
+            "start_window": "2026-11-01",
+            "end_window": "2026-11-03",
+            "nights": 1,
+            "budget": 30000,
+        },
+    ).json()
+    t1_id = trip1["id"]
+    t2_id = trip2["id"]
+
+    assert client.get(f"/api/trips/{t1_id}/collages").json() == []
+
+    buf = BytesIO()
+    Image.new("RGB", (160, 120), color=(30, 144, 255)).save(buf, format="JPEG")
+    p1 = client.post(
+        f"/api/trips/{t1_id}/photos",
+        files={"file": ("kanazawa.jpg", buf.getvalue(), "image/jpeg")},
+    ).json()
+
+    # Save two collages on trip1
+    c1 = client.post(
+        f"/api/trips/{t1_id}/collages",
+        json={
+            "photo_ids": [p1["id"]],
+            "template": "newspaper",
+            "date_text": "2026.10.01",
+            "headline": "金沢1日目",
+            "footer_memo": "兼六園",
+        },
+    )
+    assert c1.status_code == 201
+    c1_data = c1.json()
+    assert c1_data["trip_id"] == t1_id
+    assert c1_data["title"] == "金沢1日目"
+    assert c1_data["template"] == "newspaper"
+    assert client.get(c1_data["image_url"]).status_code == 200
+
+    c2 = client.post(
+        f"/api/trips/{t1_id}/collages",
+        json={
+            "photo_ids": [p1["id"]],
+            "template": "black_grid",
+            "border_size": "thick",
+        },
+    )
+    assert c2.status_code == 201
+    c2_data = c2.json()
+
+    # Listed newest-first and isolated per trip
+    t1_list = client.get(f"/api/trips/{t1_id}/collages").json()
+    assert [c["id"] for c in t1_list] == [c2_data["id"], c1_data["id"]]
+    assert client.get(f"/api/trips/{t2_id}/collages").json() == []
+
+    # Delete c1 -> file and DB record removed
+    assert client.delete(f"/api/collages/{c1_data['id']}").status_code == 204
+    assert client.get(c1_data["image_url"]).status_code == 404
+    assert [c["id"] for c in client.get(f"/api/trips/{t1_id}/collages").json()] == [
+        c2_data["id"]
+    ]
+
+    # Deleting trip1 cleans up remaining collage image file too
+    assert client.delete(f"/api/trips/{t1_id}").status_code == 204
+    assert client.get(c2_data["image_url"]).status_code == 404

@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS trips (
     budget INTEGER NOT NULL DEFAULT 0 CHECK(budget >= 0),
     status TEXT NOT NULL DEFAULT '計画中' CHECK(status IN ('計画中', '旅行中', '完了済み')),
     header_photo_id INTEGER,
+    estimated_flight_price INTEGER,
+    flight_search_results TEXT,
+    flight_searched_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -152,6 +155,17 @@ CREATE TABLE IF NOT EXISTS trip_comments (
     body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS collages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    subtitle TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL DEFAULT 'grid',
+    theme TEXT NOT NULL DEFAULT 'cream',
+    file_path TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -169,6 +183,12 @@ def _migrate_trips_and_members(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE trips ADD COLUMN share_code TEXT")
     if "header_photo_id" not in cols:
         conn.execute("ALTER TABLE trips ADD COLUMN header_photo_id INTEGER")
+    if "estimated_flight_price" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN estimated_flight_price INTEGER")
+    if "flight_search_results" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN flight_search_results TEXT")
+    if "flight_searched_at" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN flight_searched_at TEXT")
 
     member_cols = {
     r["name"] for r in conn.execute("PRAGMA table_info(trip_members)").fetchall()
