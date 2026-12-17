@@ -250,9 +250,14 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
     has_transport = "transport" in cats
     has_lodging = "lodging" in cats
 
+    saved_flights = trip.get("flight_search_results")
+    has_saved_flights = isinstance(saved_flights, dict) and bool(saved_flights.get("candidates"))
+    est_price = trip.get("estimated_flight_price")
+    flight_badge = f"（採用航空券: ¥{est_price:,}）" if est_price is not None else ""
+
     with st.expander(
-        "最安値の移動方法・宿 自動提案",
-        expanded=not (has_transport and has_lodging),
+        f"最安値の移動方法・宿 自動提案{flight_badge}",
+        expanded=not (has_transport and has_lodging) or has_saved_flights,
     ):
         with st.container(border=True):
             c1, c2, c3 = st.columns([1.4, 1.8, 1.2])
@@ -356,6 +361,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                         except ApiClientError as exc:
                             st.error(str(exc))
 
+        st.divider()
+        _render_flight_search_section(client, trip)
+
 
 _AIRPORT_HINTS: dict[str, str] = {
     "東京": "HND",
@@ -416,18 +424,15 @@ def _format_searched_at(raw: str | None) -> str:
         return raw
 
 
-def _render_flight_search_panel(client: ApiClient, trip: dict[str, Any]) -> None:
-    """Render SerpApi Google Flights cheapest-date search with DB persistence & fallback."""
+def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
+    """Render SerpApi Google Flights cheapest-date search inside 最安値の移動方法・宿 自動提案."""
     trip_id = trip["id"]
     saved_results = trip.get("flight_search_results")
     has_saved = isinstance(saved_results, dict) and bool(saved_results.get("candidates"))
     est_price = trip.get("estimated_flight_price")
 
-    title_suffix = f"（採用概算: ¥{est_price:,}）" if est_price is not None else ""
-    with st.expander(
-        f"航空券・最安日程検索（SerpApi Google Flights）{title_suffix}",
-        expanded=has_saved,
-    ):
+    st.markdown("#### 航空券・最安日程検索（SerpApi Google Flights）")
+    if True:
         today = date.today()
         raw_start = date.fromisoformat(trip["start_window"])
         raw_end = date.fromisoformat(trip["end_window"])
@@ -734,8 +739,6 @@ def render_plan_page(
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
 
     _render_share_and_members_panel(client, trip, total_estimated=total_est)
-
-    _render_flight_search_panel(client, trip)
 
     _render_recommendations_panel(client, trip)
 
