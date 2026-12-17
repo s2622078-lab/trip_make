@@ -477,11 +477,18 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
     serpapi_flight_failed = (
         run_flight_api and bool(result.get("error")) and not result.get("candidates")
     )
+    if serpapi_flight_failed and existing_saved.get("candidates"):
+        result["candidates"] = existing_saved["candidates"]
+        result["cheapest"] = existing_saved.get("cheapest")
+
+    has_other_transit = any(
+        r.get("mode") != "飛行機" for r in (result.get("transit_routes") or [])
+    )
     has_any = bool(
-        (payload.search_flights and not serpapi_flight_failed and (result.get("transit_routes") or result.get("candidates")))
+        (payload.search_flights and (result.get("candidates") or has_other_transit))
         or (payload.search_hotels and hotel_result and hotel_result.get("properties"))
     )
-    if has_any and not (serpapi_flight_failed and existing_saved.get("candidates")):
+    if has_any and not (serpapi_flight_failed and not has_other_transit):
         save_ts = (
             (hotel_result or {}).get("searched_at")
             if not payload.search_flights

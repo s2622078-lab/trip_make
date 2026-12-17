@@ -79,3 +79,8 @@ def get_supabase_settings() -> SupabaseSettings:
 def get_serpapi_key() -> str:
     """Return SerpApi API key from environment variables or Streamlit secrets."""
     return _read_setting("SERPAPI_KEY")
+
+
+def get_mapbox_key() -> str:
+    """Return Mapbox API token from environment variables or Streamlit secrets."""
+    return _read_setting("MAPBOX_API_KEY")

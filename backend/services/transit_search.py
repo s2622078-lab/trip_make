@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
+import httpx
+
+from backend.config import get_mapbox_key
 from backend.services.recommendations import haversine_km, resolve_prefecture
 
 ALL_TRANSIT_MODES = ("飛行機", "新幹線", "電車", "路線バス")
@@ -24,8 +27,50 @@ def _format_duration_ja(minutes: int) -> str:
     return f"約{hrs}時間{mins}分"
 
 
-def _estimate_distance_km(origin: str, destination: str) -> tuple[float, bool, bool]:
-    """Return (distance_km, involves_okinawa, involves_hokkaido)."""
+def _mapbox_distance_and_duration(
+    origin: str, destination: str, token: str
+) -> tuple[float, int] | None:
+    """Resolve origin/destination via Mapbox Geocoding + Directions (returns km, driving minutes)."""
+    if not token or not origin.strip() or not destination.strip():
+        return None
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            coords: list[tuple[float, float]] = []
+            for place in (origin.strip(), destination.strip()):
+                g_url = f"https://api.mapbox.com/geocoding/v5/mapbox.places/{quote(place)}.json"
+                g_resp = client.get(
+                    g_url,
+                    params={"access_token": token, "language": "ja", "country": "jp", "limit": 1},
+                )
+                if g_resp.status_code >= 400:
+                    return None
+                feats = g_resp.json().get("features") or []
+                if not feats:
+                    return None
+                lon, lat = feats[0]["center"]
+                coords.append((float(lon), float(lat)))
+
+            d_url = (
+                f"https://api.mapbox.com/directions/v5/mapbox/driving/"
+                f"{coords[0][0]},{coords[0][1]};{coords[1][0]},{coords[1][1]}"
+            )
+            d_resp = client.get(d_url, params={"access_token": token, "overview": "false"})
+            if d_resp.status_code >= 400:
+                return None
+            routes = d_resp.json().get("routes") or []
+            if not routes:
+                return None
+            dist_km = round(float(routes[0]["distance"]) / 1000.0, 1)
+            dur_min = max(10, int(round(float(routes[0]["duration"]) / 60.0)))
+            return max(dist_km, 5.0), dur_min
+    except Exception:
+        return None
+
+
+def _estimate_distance_km(
+    origin: str, destination: str
+) -> tuple[float, bool, bool, int | None]:
+    """Return (distance_km, involves_okinawa, involves_hokkaido, mapbox_driving_minutes)."""
     orig_pref = resolve_prefecture(origin)
     dest_pref = resolve_prefecture(destination)
     orig_code = orig_pref["code"] if orig_pref else None
@@ -34,14 +79,20 @@ def _estimate_distance_km(origin: str, destination: str) -> tuple[float, bool, b
     involves_okinawa = ("JP-47" in (orig_code, dest_code)) and (orig_code != dest_code)
     involves_hokkaido = ("JP-01" in (orig_code, dest_code)) and (orig_code != dest_code)
 
+    mapbox_token = get_mapbox_key()
+    if mapbox_token and not involves_okinawa:
+        mb = _mapbox_distance_and_duration(origin, destination, mapbox_token)
+        if mb is not None:
+            return mb[0], involves_okinawa, involves_hokkaido, mb[1]
+
     if orig_pref and dest_pref:
         dist = haversine_km(
             orig_pref["lat"], orig_pref["lon"], dest_pref["lat"], dest_pref["lon"]
         )
         if dist < 5.0:
             dist = 25.0
-        return dist, involves_okinawa, involves_hokkaido
-    return 350.0, involves_okinawa, involves_hokkaido
+        return dist, involves_okinawa, involves_hokkaido, None
+    return 350.0, involves_okinawa, involves_hokkaido, None
 
 
 def build_transit_routes(
@@ -65,7 +116,7 @@ def build_transit_routes(
     if not modes:
         modes = list(ALL_TRANSIT_MODES)
 
-    dist_km, involves_okinawa, involves_hokkaido = _estimate_distance_km(
+    dist_km, involves_okinawa, involves_hokkaido, mapbox_drive_mins = _estimate_distance_km(
         orig_lbl, dest_lbl
     )
     routes: list[dict[str, Any]] = []
@@ -171,7 +222,11 @@ def build_transit_routes(
 
     # 4. 路線バス（高速・路線バス）
     if "路線バス" in modes and not involves_okinawa and not involves_hokkaido:
-        bus_mins = max(25, int(dist_km / 52.0 * 60.0 + 20))
+        bus_mins = (
+            max(20, int(round(mapbox_drive_mins * 1.15)))
+            if mapbox_drive_mins is not None
+            else max(25, int(dist_km / 52.0 * 60.0 + 20))
+        )
         bus_cost = _round_100(max(1000.0, (700.0 + dist_km * 11.0) * 2)) * adults
         routes.append(
             {

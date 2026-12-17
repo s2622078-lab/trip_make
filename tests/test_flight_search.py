@@ -661,3 +661,45 @@ def test_multimodal_transit_routes_sorting_and_priority(
         assert not at2.exception
         bookings = tc.get(f"/api/trips/{tid}/bookings").json()
         assert any(b["type"] == "新幹線" for b in bookings)
+
+        # Even if SerpApi fails (e.g. missing SERPAPI_KEY), ground transit routes are still saved & shown
+        monkeypatch.setattr(
+            "backend.routers.trips.search_flights_serpapi",
+            lambda **kwargs: {
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "adults": 1,
+                "total_patterns": 1,
+                "compared_patterns": 1,
+                "candidates": [],
+                "cheapest": None,
+                "searched_at": "2026-12-17T20:05+09:00",
+                "fallback_url": "https://www.google.com/travel/flights?hl=ja",
+                "error": "SERPAPI_KEY が未設定です",
+            },
+        )
+        fail_flight_resp = tc.post(
+            f"/api/trips/{tid}/flight-search",
+            json={
+                "departure_id": "HND",
+                "arrival_id": "ITM",
+                "transit_origin": "東京駅",
+                "transit_destination": "京都駅",
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "nights": 2,
+                "adults": 1,
+                "search_flights": True,
+                "search_hotels": False,
+                "transport_modes": ["飛行機", "新幹線", "電車", "路線バス"],
+                "transport_sort_by": "fastest",
+            },
+        )
+        assert fail_flight_resp.status_code == 200
+        saved_after_fail = tc.get(f"/api/trips/{tid}").json()
+        assert saved_after_fail["flight_search_results"]["transit_origin"] == "東京駅"
+        assert saved_after_fail["flight_search_results"]["transit_destination"] == "京都駅"
+        assert any(
+            r["mode"] == "新幹線"
+            for r in saved_after_fail["flight_search_results"]["transit_routes"]
+        )
