@@ -12,8 +12,7 @@ import streamlit.components.v1 as components
 
 from backend.services.collage import (
     DEFAULT_NEWSPAPER_BODY,
-    DEFAULT_NEWSPAPER_CAPTION_FIRST,
-    DEFAULT_NEWSPAPER_CAPTION_SUB,
+    DEFAULT_NEWSPAPER_CAPTION,
     DEFAULT_NEWSPAPER_FOOTER,
     DEFAULT_NEWSPAPER_HEADLINE,
 )
@@ -26,16 +25,16 @@ from frontend.tabs.dialogs import (
 )
 
 TEMPLATE_OPTIONS = {
-    "poster": "王道ポスター型（カラーパレット）",
-    "gradient": "グラデーション・アート型",
-    "newspaper": "モダン新聞型・写真日記",
-    "black_grid": "黒枠シンプルグリッド",
+    "poster": "ポスター型",
+    "gradient": "カラー背景",
+    "newspaper": "旅行日記新聞",
+    "black_grid": "黒枠グリッド",
 }
 
 BORDER_SIZE_OPTIONS = {
     "thin": "細め (8px)",
-    "medium": "標準 (18px)",
-    "thick": "太め (32px)",
+    "medium": "標準 (32px)",
+    "thick": "太め (48px)",
 }
 
 
@@ -339,7 +338,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             with hs_c2:
                 st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
                 if st.button(
-                    "ヘッダーを更新",
+                    "ヘッダーを戻す",
                     key=f"apply_header_photo_btn_{trip_id}",
                     type="primary",
                     use_container_width=True,
@@ -573,7 +572,7 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
                     st.caption("写真をタップして拡大表示・選択できます。")
             with gf_r:
                 if st.button(
-                    f"コラージュを作成（{len(selected_photo_ids)}枚）"
+                    f"コラージュを作成に進む（{len(selected_photo_ids)}枚）"
                     if selected_photo_ids
                     else "コラージュを作成",
                     key=f"gallery_create_collage_btn_{trip_id}",
@@ -641,40 +640,37 @@ def render_summary_tab(client: ApiClient, trip: dict[str, Any]) -> None:
             with n_col1:
                 news_date = st.text_input(
                     "日付",
-                    value=news_today,
+                    value="",
+                    placeholder=news_today,
                     key=f"col_news_date_{trip_id}",
                 )
             with n_col2:
                 headline = st.text_input(
                     "大見出し",
-                    value=DEFAULT_NEWSPAPER_HEADLINE,
-                    placeholder="例：年末年始大お友達ツアー",
+                    value="",
+                    placeholder=DEFAULT_NEWSPAPER_HEADLINE,
                     key=f"col_headline_{trip_id}",
                 )
             article_body = st.text_area(
                 "本文（メイン記事）",
-                value=DEFAULT_NEWSPAPER_BODY,
+                value="",
                 height=110,
-                placeholder="リード文や旅のエピソードを入力してください（未入力時は仮テキストが入ります）",
+                placeholder=DEFAULT_NEWSPAPER_BODY,
                 key=f"col_body_{trip_id}",
             )
             footer_memo = st.text_input(
                 "旅メモ / フッター情報",
-                value=DEFAULT_NEWSPAPER_FOOTER,
-                placeholder="例：本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策",
+                value="",
+                placeholder=DEFAULT_NEWSPAPER_FOOTER,
                 key=f"col_footer_{trip_id}",
             )
             if selected_ids:
                 with st.expander("各写真のキャプション（最大5枚）", expanded=True):
                     for idx_p, pid in enumerate(selected_ids[:5], start=1):
-                        default_cap = (
-                            DEFAULT_NEWSPAPER_CAPTION_FIRST
-                            if idx_p == 1
-                            else DEFAULT_NEWSPAPER_CAPTION_SUB
-                        )
                         cap_val = st.text_input(
                             f"写真{idx_p}（{photo_labels[pid]}）",
-                            value=default_cap,
+                            value="",
+                            placeholder=DEFAULT_NEWSPAPER_CAPTION,
                             key=f"col_news_cap_{trip_id}_{idx_p}_{pid}",
                         )
                         photo_captions.append(cap_val)

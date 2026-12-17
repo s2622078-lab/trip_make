@@ -13,15 +13,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 DEFAULT_NEWSPAPER_HEADLINE = "年末年始大お友達ツアー"
 DEFAULT_NEWSPAPER_BODY = (
-    "今年一年の思い出を振り返りながら、笑顔の絶えない特別な時間を過ごしました。"
-    "移り変わる季節の中で変わらぬ仲間と歩く、かけがえのない旅の記録。"
+    "2026年ももう終わり。この１年間で私たちにもたらされた変化はなんだろう。お友達契約からもう何年が経過したかわからない。この歳の変わり目で契約更新しよう。"
 )
-DEFAULT_NEWSPAPER_CAPTION_FIRST = (
-    "2026年ももう終わり。この１年間で私たちにもたらされた変化はなんだろう。"
-    "お友達契約からもう何年が経過したかわからない。この歳の変わり目で契約更新しよう。"
-)
-DEFAULT_NEWSPAPER_CAPTION_SUB = "何か適当な文章"
-DEFAULT_NEWSPAPER_FOOTER = "本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策 ｜ 記憶に残る特別な一日。"
+DEFAULT_NEWSPAPER_CAPTION = "写真について記入"
+DEFAULT_NEWSPAPER_FOOTER = "本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策"
 
 SANS_FONT_CANDIDATES = [
     "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
@@ -712,7 +707,7 @@ def _render_newspaper(
     def _cap(i: int) -> str:
         if i < len(raw_captions) and raw_captions[i]:
             return raw_captions[i]
-        return DEFAULT_NEWSPAPER_CAPTION_FIRST if i == 0 else DEFAULT_NEWSPAPER_CAPTION_SUB
+        return DEFAULT_NEWSPAPER_CAPTION
 
     # Top masthead thin rule
     draw.line([(margin_x, cur_y), (width - margin_x, cur_y)], fill=black, width=2)
