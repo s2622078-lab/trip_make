@@ -17,6 +17,7 @@ from PIL import Image, ImageOps
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
 from frontend.tabs.dialogs import open_delete_trip_dialog
+from frontend.tabs.plan import _resolve_share_base_url
 from frontend.tabs.summary import format_trip_archive_label, format_trip_short_date
 
 _COVER_PALETTES: list[tuple[str, str, str]] = [
@@ -36,9 +37,20 @@ _STATUS_BADGE_COLORS: dict[str, tuple[str, str]] = {
 def render_home_header(
     trips: list[dict[str, Any]],
     all_visited: list[dict[str, Any]],
+    auth_user: dict[str, Any] | None = None,
 ) -> None:
     """Render the top-level 'trip make' page header without emojis."""
     visited_codes = {v["region_code"] for v in all_visited}
+    account_badge_html = ""
+    if auth_user:
+        disp = html.escape(
+            str(auth_user.get("display_name") or auth_user.get("username") or "")
+        )
+        account_badge_html = (
+            '<span class="tm-header-stat" '
+            'style="background:#F0FDF4;border-color:#BBF7D0;color:#166534;">'
+            f"アカウント保存ON <strong>{disp}</strong></span>"
+        )
     st.markdown(
         f"""
         <style>
@@ -93,7 +105,7 @@ def render_home_header(
             <p class="tm-page-subtitle">安さ優先・時間軸なしのゆるい旅行計画</p>
           </div>
           <div class="tm-page-stats">
-            <span class="tm-header-stat">旅行 <strong>{len(trips)}</strong>件</span>
+            {account_badge_html}<span class="tm-header-stat">旅行 <strong>{len(trips)}</strong>件</span>
             <span class="tm-header-stat">訪問都道府県 <strong>{len(visited_codes)}</strong> / 47</span>
           </div>
         </div>
@@ -811,12 +823,24 @@ def render_home_page(
                 use_container_width=True,
             ):
                 st.session_state.pop("selected_trip_id", None)
+                st.session_state["_cleared_active_trip"] = True
                 st.query_params.pop("trip", None)
                 st.query_params.pop("share", None)
                 st.session_state["home_show_trip_edit"] = False
                 st.rerun()
         else:
-            _, status_col, edit_col, del_col = st.columns([1.8, 1.4, 1.0, 1.0])
+            _, status_col, new_col, edit_col, del_col = st.columns([0.8, 1.3, 1.4, 1.0, 1.0])
+            if new_col.button(
+                "新しい旅行を設定",
+                key="home_new_trip_btn",
+                use_container_width=True,
+            ):
+                st.session_state.pop("selected_trip_id", None)
+                st.session_state["_cleared_active_trip"] = True
+                st.query_params.pop("trip", None)
+                st.query_params.pop("share", None)
+                st.session_state["home_show_trip_edit"] = False
+                st.rerun()
         status_col.selectbox(
             "旅行ステータス",
             options=status_options,
@@ -850,6 +874,32 @@ def render_home_page(
 
         if st.session_state.get("home_show_trip_edit", False):
             _render_trip_edit_panel(client, trip)
+
+        if not st.session_state.get("auth_user"):
+            components.html(
+                """
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;
+                            background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;
+                            padding:8px 14px;font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;">
+                  <div style="min-width:0;flex:1;">
+                    <span style="font-size:13px;font-weight:700;color:#92400E;">未ログイン中: ログインして保存するか、このURLをコピーして控えてください</span>
+                    <span style="font-size:12px;color:#78350F;margin-left:8px;">アカウント登録・ログインをするとURLを控えなくても自動保存されます。</span>
+                  </div>
+                  <button id="copy-btn" onclick="navigator.clipboard.writeText(window.parent.location.href).then(() => {
+                    const b = document.getElementById('copy-btn');
+                    b.textContent = 'コピーしました！';
+                    b.style.background = '#15803D';
+                    setTimeout(() => { b.textContent = 'URLをワンタッチコピー'; b.style.background = '#B45309'; }, 2000);
+                  })"
+                  style="flex-shrink:0;background:#B45309;color:#FFFFFF;border:none;border-radius:8px;
+                         padding:7px 14px;font-size:12.5px;font-weight:600;cursor:pointer;">
+                    URLをワンタッチコピー
+                  </button>
+                </div>
+                """,
+                height=54,
+                scrolling=False,
+            )
 
     _inject_home_styles()
 

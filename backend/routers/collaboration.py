@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.repository import get_repository
+from backend.routers.auth import get_optional_current_user
 from backend.schemas import (
     TripCommentCreate,
     TripCommentResponse,
     TripJoinRequest,
     TripJoinResponse,
+    TripLeaveRequest,
     TripMemberCreate,
     TripMemberResponse,
     TripMemberUpdate,
+    TripMemberPlanUpdate,
     TripShareInfoResponse,
 )
 
@@ -80,7 +84,10 @@ def _build_share_summary_text(
 
 
 @router.post("/join", response_model=TripJoinResponse)
-def join_trip(payload: TripJoinRequest):
+def join_trip(
+    payload: TripJoinRequest,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
     code = payload.share_code.strip().upper()
     member_name = payload.member_name.strip()
     if not code or not member_name:
@@ -94,7 +101,34 @@ def join_trip(payload: TripJoinRequest):
     member = repo.add_member(
         trip["id"], member_name, payload.role, ignore_existing=True
     )
+    if current_user is not None:
+        trip_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if trip_code:
+            repo.add_user_share_codes(current_user["id"], [trip_code])
     return {"trip": trip, "member": member}
+
+
+@router.post("/{trip_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
+def leave_trip(
+    trip_id: int,
+    payload: TripLeaveRequest | None = None,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
+    repo = get_repository()
+    trip = _get_trip_or_404(repo, trip_id)
+
+    if current_user is not None:
+        trip_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if trip_code:
+            repo.remove_user_share_code(current_user["id"], trip_code)
+
+    req_name = (payload.member_name.strip() if payload else "") or (
+        (current_user.get("display_name") or "").strip() if current_user else ""
+    )
+    if req_name:
+        existing_member = repo.get_member_by_name(trip_id, req_name)
+        if existing_member is not None:
+            repo.delete_member(existing_member["id"])
 
 
 @router.get("/{trip_id}/share", response_model=TripShareInfoResponse)
@@ -171,6 +205,28 @@ def update_member(trip_id: int, member_id: int, payload: TripMemberUpdate):
                 status_code=409, detail="同じ名前のメンバーが既に参加しています。"
             )
     return repo.update_member(member_id, new_name, new_role)
+
+
+@router.patch(
+    "/{trip_id}/members/{member_id}/plan",
+    response_model=TripMemberResponse,
+)
+def update_member_plan(trip_id: int, member_id: int, payload: TripMemberPlanUpdate):
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    if not repo.get_member(trip_id, member_id):
+        raise HTTPException(status_code=404, detail="Member not found")
+    updated = repo.update_member_plan(
+        member_id, payload.model_dump(exclude_unset=True)
+    )
+    raw = updated.get("flight_search_results")
+    if isinstance(raw, str):
+        import json
+        try:
+            updated["flight_search_results"] = json.loads(raw)
+        except Exception:
+            updated["flight_search_results"] = None
+    return updated
 
 
 @router.delete(

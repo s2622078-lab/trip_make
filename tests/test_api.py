@@ -335,6 +335,9 @@ def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -
     with Image.open(BytesIO(grid_resp.content)) as out_img:
         assert out_img.size[0] == 1200
         assert out_img.size[1] > 0
+        # thick border_size = 32px; photo corner at (32, 32) is sharp (no rounded black mask)
+        assert out_img.getpixel((31, 31)) == (0, 0, 0)
+        assert out_img.getpixel((32, 32)) != (0, 0, 0)
 
     # Newspaper template renders cleanly across 2..5 photos even with blank/fallback texts
     for count in (2, 3, 4, 5):
@@ -347,6 +350,55 @@ def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -
         )
         assert n_resp.status_code == 200
         with Image.open(BytesIO(n_resp.content)) as out_img:
+            assert out_img.size == (1200, 1600)
+
+    # Gradient template uses sharp-cornered per-photo extracted frame colors (not fixed white)
+    red_buf = BytesIO()
+    Image.new("RGB", (240, 240), color=(210, 45, 55)).save(red_buf, format="JPEG")
+    blue_buf = BytesIO()
+    Image.new("RGB", (240, 240), color=(35, 95, 210)).save(blue_buf, format="JPEG")
+    red_p = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("red.jpg", red_buf.getvalue(), "image/jpeg")},
+    ).json()
+    blue_p = client.post(
+        f"/api/trips/{tid}/photos",
+        files={"file": ("blue.jpg", blue_buf.getvalue(), "image/jpeg")},
+    ).json()
+    grad_resp = client.post(
+        f"/api/trips/{tid}/collage",
+        json={
+            "photo_ids": [red_p["id"], blue_p["id"]],
+            "template": "gradient",
+            "date_text": "2026.12.18",
+        },
+    )
+    assert grad_resp.status_code == 200
+    with Image.open(BytesIO(grad_resp.content)) as out_img:
+        assert out_img.size == (1200, 1600)
+        # Central block starts at (100, 108) with 1000x1240 dimensions & 0px inner gap
+        top_corner = out_img.getpixel((100, 108))
+        assert top_corner != (255, 255, 255)
+        assert top_corner[0] > top_corner[2]  # warm red-ish extracted frame color
+        # Verify adjacent tiles touch directly at horizontal cut y = 108 + round(1240 * 0.62) = 877
+        above_seam = out_img.getpixel((500, 876))
+        below_seam = out_img.getpixel((500, 877))
+        assert above_seam[0] > above_seam[2]  # top photo's bottom frame border
+        assert below_seam[2] > below_seam[0]  # bottom photo's top frame border (0px gap)
+
+    # Verify gradient mosaic supports 6 and 10+ photos cleanly without errors
+    ten_ids = (extra_photo_ids + [red_p["id"], blue_p["id"]] * 3)[:10]
+    for cnt in (6, 10):
+        m_resp = client.post(
+            f"/api/trips/{tid}/collage",
+            json={
+                "photo_ids": ten_ids[:cnt],
+                "template": "gradient",
+                "date_text": "2026.12.18",
+            },
+        )
+        assert m_resp.status_code == 200
+        with Image.open(BytesIO(m_resp.content)) as out_img:
             assert out_img.size == (1200, 1600)
 
     # Manual visited region add & delete

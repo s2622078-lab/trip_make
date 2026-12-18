@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.repository import get_repository
+from backend.routers.auth import get_optional_current_user
 from backend.schemas import (
     BudgetSummaryResponse,
     DateCandidateResponse,
@@ -41,8 +42,22 @@ def _get_trip_or_404(repo, trip_id: int) -> dict:
 
 
 @router.get("", response_model=list[TripResponse])
-def list_trips(share_ids: Optional[str] = Query(default=None)):
+def list_trips(
+    share_ids: Optional[str] = Query(default=None),
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
     repo = get_repository()
+    if current_user is not None:
+        extra_codes = (
+            [s.strip().upper() for s in share_ids.split(",") if s.strip()]
+            if share_ids is not None
+            else []
+        )
+        if extra_codes:
+            saved_codes = repo.add_user_share_codes(current_user["id"], extra_codes)
+        else:
+            saved_codes = repo.list_user_share_codes(current_user["id"])
+        return repo.list_trips(share_ids=saved_codes)
     if share_ids is not None:
         parsed = [s.strip() for s in share_ids.split(",") if s.strip()]
         return repo.list_trips(share_ids=parsed)
@@ -50,7 +65,10 @@ def list_trips(share_ids: Optional[str] = Query(default=None)):
 
 
 @router.get("/by-share/{share_id}", response_model=TripResponse)
-def get_trip_by_share_id(share_id: str):
+def get_trip_by_share_id(
+    share_id: str,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
     repo = get_repository()
     trip = repo.get_trip_by_share_id(share_id)
     if not trip:
@@ -58,13 +76,25 @@ def get_trip_by_share_id(share_id: str):
             status_code=404,
             detail="指定された計画ID（共有ID）の旅行計画が見つかりませんでした。",
         )
+    if current_user is not None:
+        code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if code:
+            repo.add_user_share_codes(current_user["id"], [code])
     return trip
 
 
 @router.post("", response_model=TripResponse, status_code=status.HTTP_201_CREATED)
-def create_trip(payload: TripCreate):
+def create_trip(
+    payload: TripCreate,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
     repo = get_repository()
-    return repo.create_trip(
+    organizer_name = (
+        (current_user.get("display_name") or "").strip()
+        if current_user is not None
+        else "自分"
+    ) or "自分"
+    created = repo.create_trip(
         {
             "title": payload.title.strip(),
             "origin": payload.origin.strip(),
@@ -84,8 +114,14 @@ def create_trip(payload: TripCreate):
             ),
             "budget": payload.budget,
             "status": payload.status,
+            "organizer_name": organizer_name,
         }
     )
+    if current_user is not None:
+        code = (created.get("share_code") or created.get("share_id") or "").strip().upper()
+        if code:
+            repo.add_user_share_codes(current_user["id"], [code])
+    return created
 
 
 @router.get("/{trip_id}", response_model=TripResponse)
@@ -477,11 +513,18 @@ def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
     serpapi_flight_failed = (
         run_flight_api and bool(result.get("error")) and not result.get("candidates")
     )
+    if serpapi_flight_failed and existing_saved.get("candidates"):
+        result["candidates"] = existing_saved["candidates"]
+        result["cheapest"] = existing_saved.get("cheapest")
+
+    has_other_transit = any(
+        r.get("mode") != "飛行機" for r in (result.get("transit_routes") or [])
+    )
     has_any = bool(
-        (payload.search_flights and not serpapi_flight_failed and (result.get("transit_routes") or result.get("candidates")))
+        (payload.search_flights and (result.get("candidates") or has_other_transit))
         or (payload.search_hotels and hotel_result and hotel_result.get("properties"))
     )
-    if has_any and not (serpapi_flight_failed and existing_saved.get("candidates")):
+    if has_any and not (serpapi_flight_failed and not has_other_transit):
         save_ts = (
             (hotel_result or {}).get("searched_at")
             if not payload.search_flights

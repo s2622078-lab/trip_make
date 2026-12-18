@@ -251,7 +251,11 @@ def render_japan_map_html(
           align-items: center;
           margin-bottom: {legend_mb};
           font-size: {legend_fs};
-          color: #FFFFFF;
+          color: #0F172A;
+          background: rgba(248, 250, 252, 0.94);
+          border: 1px solid #E2E8F0;
+          border-radius: 8px;
+          padding: 6px 10px;
         }}
         .legend-item {{
           display: flex;

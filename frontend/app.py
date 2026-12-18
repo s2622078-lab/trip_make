@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import base64
 import html
-import math
 import json
+import math
 import os
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 import pydeck as pdk
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
+
+try:
+    import extra_streamlit_components as stx
+except ImportError:  # pragma: no cover
+    stx = None
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -28,7 +34,11 @@ from frontend.api_client import (  # noqa: E402
     ApiClientError,
     extract_share_id_from_input,
 )
-from frontend.tabs.dialogs import open_photo_preview_dialog  # noqa: E402
+from frontend.tabs.dialogs import (  # noqa: E402
+    open_auth_dialog,
+    open_delete_account_dialog,
+    open_photo_preview_dialog,
+)
 from frontend.tabs.itinerary import (  # noqa: E402
     _SPOT_SORT_ORDER,
     parse_spot_slot_memo,
@@ -262,17 +272,81 @@ def _spot_search_query(item: dict[str, Any], dest: str) -> str:
     return name
 
 
+def _render_plan_route_map(trip: dict[str, Any]) -> None:
+    """計画ページに移動ルート地図（Mapbox Geocoding + Directions）を表示する."""
+    st.divider()
+    st.subheader("移動ルートマップ（Mapbox）")
+
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
+    if not token:
+        st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
+        return
+
+    fs = trip.get("flight_search_results") if isinstance(trip.get("flight_search_results"), dict) else {}
+    origin = (fs.get("transit_origin") or trip.get("origin") or "").strip()
+    destination = (fs.get("transit_destination") or trip.get("destination") or "").strip()
+    if not origin or not destination:
+        st.caption("出発地と目的地を設定すると、ここに移動ルート地図が表示されます。")
+        return
+
+    try:
+        start = _geocode_place(origin, token)
+        end = _geocode_place(destination, token)
+    except requests.RequestException as exc:
+        st.warning(f"Mapbox位置情報の取得に失敗しました: {exc}")
+        return
+
+    if not start or not end:
+        st.warning(f"「{origin}」または「{destination}」の位置が見つかりませんでした。")
+        return
+
+    try:
+        path = _fetch_mapbox_route(start, end, token)
+    except requests.RequestException:
+        path = [list(start), list(end)]
+
+    path_layer = pdk.Layer(
+        "PathLayer",
+        data=[{"path": path, "name": f"{origin} → {destination}"}],
+        get_path="path",
+        get_color=[29, 78, 216, 220],
+        width_scale=20,
+        width_min_pixels=4,
+    )
+    point_layer = pdk.Layer(
+        "ScatterplotLayer",
+        data=[
+            {"position": list(start), "name": f"出発: {origin}", "color": [16, 185, 129, 255]},
+            {"position": list(end), "name": f"到着: {destination}", "color": [239, 68, 68, 255]},
+        ],
+        get_position="position",
+        get_fill_color="color",
+        get_radius=800,
+        radius_min_pixels=6,
+        radius_max_pixels=12,
+    )
+    view_state = _fit_view_state([list(start), list(end)])
+    deck = pdk.Deck(
+        layers=[path_layer, point_layer],
+        initial_view_state=view_state,
+        map_style="mapbox://styles/mapbox/streets-v12",
+        api_keys={"mapbox": token},
+        tooltip={"text": "{name}"},
+    )
+    st.pydeck_chart(deck, use_container_width=True)
+
+
 def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     """ゆるいボードの「行きたい場所・やること」を日ごとに色分けして地図にプロットする."""
     st.divider()
     st.subheader("日別 行きたい場所マップ")
     st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
 
-    token = st.secrets.get("MAPBOX_API_KEY", "")
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
     if not token:
-        st.info("`.streamlit/secrets.toml` に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
+        st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
         return
-    google_key = st.secrets.get("GOOGLE_MAPS_API_KEY", "")
+    google_key = (st.secrets.get("GOOGLE_MAPS_API_KEY", "") or os.environ.get("GOOGLE_MAPS_API_KEY", "")).strip()
 
     try:
         wish_items = client.list_wish_items(trip["id"])
@@ -471,16 +545,38 @@ def _is_isolated_session_mode(is_cloud_mode: bool) -> bool:
 
 
 _VALID_SHARE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+COOKIE_EXPIRE_DAYS = 30
 
 
-def _read_cookie(name: str) -> str:
-    """Safely read a browser cookie via st.context.cookies (returns '' in AppTest/unsupported contexts)."""
+def _get_cookie_manager() -> Any | None:
+    """Initialize extra-streamlit-components CookieManager (skipped in default pytest runs)."""
+    if stx is None:
+        return None
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(
+        "TRIP_MAKE_ENABLE_COOKIE_MANAGER"
+    ):
+        return None
+    try:
+        return stx.CookieManager(key="tm_cookie_manager")
+    except Exception:
+        return None
+
+
+def _read_cookie(name: str, cookie_manager: Any | None = None) -> str:
+    """Read a cookie from CookieManager first, falling back to st.context.cookies."""
+    if cookie_manager is not None:
+        try:
+            val = cookie_manager.get(name)
+            if isinstance(val, str) and val.strip():
+                return unquote(val.strip())
+        except Exception:
+            pass
     try:
         cookies = getattr(st.context, "cookies", None)
         if cookies is not None:
             val = cookies.get(name, "")
-            if isinstance(val, str):
-                return val.strip()
+            if isinstance(val, str) and val.strip():
+                return unquote(val.strip())
     except Exception:
         pass
     return ""
@@ -495,41 +591,142 @@ def _parse_share_codes_csv(raw: str) -> list[str]:
     return codes
 
 
-def _persist_share_cookies(
-    known_share_ids: list[str], selected_share_code: str
-) -> None:
-    """Persist allowed share codes & active selection in browser cookies across reloads."""
+def _emit_fallback_cookie_js(cookies_to_write: dict[str, tuple[str, int]]) -> None:
+    """Fallback same-origin parent document.cookie writer when extra-streamlit-components is absent."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
+    statements: list[str] = []
+    for cname, (cval, max_age) in cookies_to_write.items():
+        encoded = quote(cval, safe="")
+        statements.append(
+            f"window.parent.document.cookie = {json.dumps(f'{cname}={encoded}; Path=/; Max-Age={max_age}; SameSite=Lax')};"
+        )
+    if not statements:
+        return
+    js = "<script>try{" + "".join(statements) + "}catch(e){}</script>"
+    components.html(js, height=0, width=0)
+
+
+def _persist_session_cookies(
+    cookie_manager: Any | None,
+    known_share_ids: list[str],
+    selected_share_code: str,
+    member_name: str,
+    auth_token: str = "",
+) -> None:
+    """Persist auth token, login member name, allowed share codes, and last opened trip with expires_at."""
     shares_csv = ",".join(known_share_ids)
-    state_sig = (shares_csv, selected_share_code)
+    clean_member = member_name.strip() or "自分"
+    clean_token = auth_token.strip()
+    state_sig = (shares_csv, selected_share_code, clean_member, clean_token)
     if st.session_state.get("_synced_cookie_state") == state_sig:
         return
     st.session_state["_synced_cookie_state"] = state_sig
 
-    shares_js = json.dumps(shares_csv)
-    selected_js = json.dumps(selected_share_code)
-    components.html(
-        f"""
-        <script>
-          (function() {{
-            var maxAge = 60 * 60 * 24 * 365;
-            var c1 = "tm_share_ids=" + encodeURIComponent({shares_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
-            var c2 = "tm_selected_share=" + encodeURIComponent({selected_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
-            try {{
-              window.parent.document.cookie = c1;
-              window.parent.document.cookie = c2;
-            }} catch (e) {{}}
-            try {{
-              document.cookie = c1;
-              document.cookie = c2;
-            }} catch (e) {{}}
-          }})();
-        </script>
-        """,
-        height=0,
-        width=0,
+    max_age_sec = COOKIE_EXPIRE_DAYS * 86400
+    if cookie_manager is None:
+        _emit_fallback_cookie_js(
+            {
+                "tm_share_ids": (shares_csv, max_age_sec if shares_csv else 0),
+                "tm_selected_share": (selected_share_code, max_age_sec if selected_share_code else 0),
+                "tm_member_name": (clean_member, max_age_sec),
+                "tm_auth_token": (clean_token, max_age_sec if clean_token else 0),
+            }
+        )
+        return
+
+    expires_at = datetime.now() + timedelta(days=COOKIE_EXPIRE_DAYS)
+    cookie_pairs: list[tuple[str, str, str]] = [
+        ("tm_share_ids", shares_csv, "set_tm_share_ids"),
+        ("tm_selected_share", selected_share_code, "set_tm_selected_share"),
+        ("tm_member_name", clean_member, "set_tm_member_name"),
+    ]
+    if clean_token:
+        cookie_pairs.append(("tm_auth_token", clean_token, "set_tm_auth_token"))
+    elif st.session_state.get("_clear_auth_cookie_pending"):
+        cookie_pairs.append(("tm_auth_token", "", "set_tm_auth_token"))
+        st.session_state.pop("_clear_auth_cookie_pending", None)
+
+    for cname, cval, ckey in cookie_pairs:
+        try:
+            cookie_manager.set(
+                cname,
+                cval,
+                key=ckey,
+                path="/",
+                expires_at=expires_at,
+                same_site="lax",
+            )
+        except Exception:
+            pass
+
+
+def _apply_authenticated_session(
+    client: ApiClient,
+    cookie_manager: Any | None,
+    auth_res: dict[str, Any],
+) -> None:
+    """Activate a newly registered or logged-in account session and rerun."""
+    token = (auth_res.get("token") or "").strip()
+    user = auth_res.get("user") or {}
+    saved_codes = [
+        c.strip().upper()
+        for c in (auth_res.get("share_codes") or [])
+        if c and str(c).strip()
+    ]
+    merged_codes = list(
+        dict.fromkeys(saved_codes + list(st.session_state.get("known_share_ids", [])))
     )
+    st.session_state["auth_token"] = token
+    st.session_state["auth_user"] = user
+    st.session_state["_verified_auth_token"] = token
+    st.session_state.pop("_logged_out_this_session", None)
+    st.session_state.pop("_cleared_active_trip", None)
+    st.session_state["known_share_ids"] = merged_codes
+    disp_name = (user.get("display_name") or user.get("username") or "").strip()
+    if disp_name:
+        st.session_state["current_member_name"] = disp_name
+    client.set_auth_token(token)
+    client.invalidate_all(keep_static=True)
+    st.session_state.pop("_synced_cookie_state", None)
+    st.toast(f"「{disp_name or 'ユーザー'}」としてログインしました。")
+    st.rerun()
+
+
+def _clear_local_auth_state(
+    client: ApiClient,
+    toast_message: str,
+) -> None:
+    """Clear local session auth state, query params, and trigger cookie cleanup on rerun."""
+    client.set_auth_token(None)
+    client.invalidate_all(keep_static=True)
+    st.session_state.pop("auth_token", None)
+    st.session_state.pop("auth_user", None)
+    st.session_state.pop("_verified_auth_token", None)
+    st.session_state["_logged_out_this_session"] = True
+    st.session_state["_clear_auth_cookie_pending"] = True
+    st.session_state.pop("_cleared_active_trip", None)
+    st.session_state["known_share_ids"] = []
+    st.session_state.pop("selected_trip_id", None)
+    st.session_state.pop("summary_editing_trip_id", None)
+    st.session_state["current_member_name"] = "自分"
+    st.session_state["home_show_trip_edit"] = False
+    for qp_key in ("trip", "share", "shares", "summary_trip"):
+        st.query_params.pop(qp_key, None)
+
+    st.session_state.pop("_synced_cookie_state", None)
+    st.toast(toast_message)
+    st.rerun()
+
+
+def _perform_logout(client: ApiClient, cookie_manager: Any | None) -> None:
+    """Log out the current account, clear local trip access state, and rerun."""
+    del cookie_manager
+    try:
+        client.logout()
+    except ApiClientError:
+        pass
+    _clear_local_auth_state(client, "ログアウトしました。")
 
 
 def _register_known_share_id(share_id: str | None) -> None:
@@ -579,11 +776,14 @@ def _sync_query_params(
         st.query_params.pop("summary_trip", None)
 
     if is_cloud_mode:
-        known = st.session_state.get("known_share_ids", [])
-        if known:
-            st.query_params["shares"] = ",".join(known)
-        else:
+        if st.session_state.get("auth_user"):
             st.query_params.pop("shares", None)
+        else:
+            known = st.session_state.get("known_share_ids", [])
+            if known:
+                st.query_params["shares"] = ",".join(known)
+            else:
+                st.query_params.pop("shares", None)
 
 
 def _pull_browser_history_changes() -> None:
@@ -633,19 +833,24 @@ def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> 
 def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
     """旅行データ未作成のまま計画・Wishへ進んだ場合に、デフォルトの旅行データを自動作成する."""
     today = date.today()
-    created = client.create_trip(
-        {
-            "title": "マイゆる旅",
-            "origin": "",
-            "destination": "",
-            "start_window": (today + timedelta(days=14)).isoformat(),
-            "end_window": (today + timedelta(days=28)).isoformat(),
-            "nights": 2,
-            "must_include_date": None,
-            "budget": 50000,
-        }
-    )
+    try:
+        created = client.create_trip(
+            {
+                "title": "マイゆる旅",
+                "origin": "",
+                "destination": "",
+                "start_window": (today + timedelta(days=14)).isoformat(),
+                "end_window": (today + timedelta(days=28)).isoformat(),
+                "nights": 2,
+                "must_include_date": None,
+                "budget": 50000,
+            }
+        )
+    except ApiClientError as exc:
+        st.error(f"旅行データの作成に失敗しました: {exc}")
+        st.stop()
     _register_known_share_id(created.get("share_code") or created.get("share_id"))
+    st.session_state.pop("_cleared_active_trip", None)
     st.session_state["selected_trip_id"] = created["id"]
     _sync_query_params({created["id"]: created})
     return created
@@ -654,7 +859,7 @@ def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
 def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
     today = date.today()
     with st.form(f"{key_prefix}_trip_form"):
-        title = st.text_input("旅行タイトル（未記入でもOK）", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
+        title = st.text_input("旅行タイトル*", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
         c1, c2 = st.columns(2)
         origin = c1.text_input("出発地", placeholder="例: 東京")
         destination = c2.text_input("目的地", placeholder="例: 京都")
@@ -676,19 +881,20 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
 
         submitted = st.form_submit_button("この条件で旅行を作成する", type="primary", use_container_width=True)
         if submitted:
+            clean_title = title.strip()
+            if not clean_title:
+                st.error("旅行タイトルを入力してください。")
+                return
             if end_w < start_w:
                 st.error("終了日は開始日以降にしてください。")
                 return
             if use_must and not (start_w <= must_date <= end_w):
                 st.error("絶対にいたい日は出発可能期間内に設定してください。")
                 return
-            auto_title = title.strip() or (
-                f"{destination.strip()}ゆる旅" if destination.strip() else "マイゆる旅"
-            )
             try:
                 created = client.create_trip(
                     {
-                        "title": auto_title,
+                        "title": clean_title,
                         "origin": origin.strip(),
                         "destination": destination.strip(),
                         "start_window": start_w.isoformat(),
@@ -720,6 +926,7 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
                     created.get("share_code") or created.get("share_id")
                 )
                 st.session_state.setdefault("current_member_name", "自分")
+                st.session_state.pop("_cleared_active_trip", None)
                 st.session_state["selected_trip_id"] = created["id"]
                 _sync_query_params({created["id"]: created})
                 st.success("旅行を作成しました！")
@@ -803,11 +1010,20 @@ def _render_trip_hero(
 
 def main() -> None:
     client = ApiClient()
+    cookie_manager = _get_cookie_manager()
     _pull_browser_history_changes()
 
     st.session_state.setdefault("plan_section", "bookings")
     st.session_state.setdefault("booking_category", "transport")
-    st.session_state.setdefault("current_member_name", "自分")
+    cookie_member = _read_cookie("tm_member_name", cookie_manager)
+    if "current_member_name" not in st.session_state:
+        st.session_state["current_member_name"] = cookie_member or "自分"
+    elif (
+        cookie_member
+        and st.session_state.get("current_member_name") == "自分"
+        and not st.session_state.get("_member_name_edited")
+    ):
+        st.session_state["current_member_name"] = cookie_member
     if st.session_state["current_page"] not in VALID_PAGES:
         st.session_state["current_page"] = PAGE_HOME
 
@@ -825,17 +1041,52 @@ def main() -> None:
     client.sync_revisions()
 
     if "known_share_ids" not in st.session_state:
-        from urllib.parse import unquote
+        st.session_state["known_share_ids"] = []
 
-        initial_ids: list[str] = []
+    # Restore authenticated account from session_state or persistent browser cookie
+    active_token = (st.session_state.get("auth_token") or "").strip()
+    if not active_token and not st.session_state.get("_logged_out_this_session"):
+        active_token = _read_cookie("tm_auth_token", cookie_manager).strip()
+
+    if active_token:
+        client.set_auth_token(active_token)
+        if (
+            st.session_state.get("_verified_auth_token") != active_token
+            or "auth_user" not in st.session_state
+        ):
+            try:
+                me = client.get_me()
+                st.session_state["auth_token"] = active_token
+                st.session_state["auth_user"] = me["user"]
+                st.session_state["_verified_auth_token"] = active_token
+                for code in me.get("share_codes", []):
+                    _register_known_share_id(code)
+                disp = (me["user"].get("display_name") or "").strip()
+                if disp and (
+                    st.session_state.get("current_member_name") in (None, "", "自分")
+                    and not st.session_state.get("_member_name_edited")
+                ):
+                    st.session_state["current_member_name"] = disp
+            except ApiClientError:
+                client.set_auth_token(None)
+                st.session_state.pop("auth_token", None)
+                st.session_state.pop("auth_user", None)
+                st.session_state.pop("_verified_auth_token", None)
+                active_token = ""
+
+    auth_user: dict[str, Any] | None = st.session_state.get("auth_user")
+
+    # Merge cookies & query params on every pass (only merge guest cookie shares when not logged out)
+    if not st.session_state.get("_logged_out_this_session"):
         for raw_src in (
-            unquote(_read_cookie("tm_share_ids")),
+            "" if auth_user else _read_cookie("tm_share_ids", cookie_manager),
             st.query_params.get("shares", ""),
         ):
             for code in _parse_share_codes_csv(raw_src):
-                if code not in initial_ids:
-                    initial_ids.append(code)
-        st.session_state["known_share_ids"] = initial_ids
+                _register_known_share_id(code)
+    else:
+        for code in _parse_share_codes_csv(st.query_params.get("shares", "")):
+            _register_known_share_id(code)
 
     incoming_share = st.query_params.get("share", "").strip()
     qp_trip_raw = (st.query_params.get("trip") or "").strip()
@@ -848,6 +1099,7 @@ def main() -> None:
             _register_known_share_id(
                 resolved.get("share_code") or resolved.get("share_id")
             )
+            st.session_state.pop("_cleared_active_trip", None)
             st.session_state["selected_trip_id"] = resolved["id"]
             st.session_state["_last_handled_share"] = incoming_share
         except ApiClientError as exc:
@@ -855,11 +1107,14 @@ def main() -> None:
             st.session_state["_last_handled_share"] = incoming_share
 
     try:
-        if is_isolated_mode:
+        if auth_user is not None or is_isolated_mode:
             trips = client.list_trips(
                 share_ids=st.session_state.get("known_share_ids", [])
             )
             client.allowed_trip_ids = [t["id"] for t in trips]
+            if auth_user is not None:
+                for t in trips:
+                    _register_known_share_id(t.get("share_code") or t.get("share_id"))
         else:
             trips = client.list_trips()
             for t in trips:
@@ -871,13 +1126,17 @@ def main() -> None:
     trip_map: dict[int, dict[str, Any]] = {t["id"]: t for t in trips}
     st.session_state["_active_trip_map"] = trip_map
 
-    if "selected_trip_id" not in st.session_state:
+    if "selected_trip_id" not in st.session_state and not st.session_state.get(
+        "_cleared_active_trip"
+    ):
         if qp_trip_raw and qp_trip_raw.isdigit() and int(qp_trip_raw) in trip_map:
             st.session_state["selected_trip_id"] = int(qp_trip_raw)
         else:
-            from urllib.parse import unquote
-
-            cookie_selected = unquote(_read_cookie("tm_selected_share")).strip().upper()
+            cookie_selected = (
+                ""
+                if st.session_state.get("_logged_out_this_session")
+                else _read_cookie("tm_selected_share", cookie_manager).strip().upper()
+            )
             target_code = incoming_share.upper() or cookie_selected
             if target_code:
                 matched_trip = next(
@@ -891,6 +1150,12 @@ def main() -> None:
                 )
                 if matched_trip is not None:
                     st.session_state["selected_trip_id"] = matched_trip["id"]
+            if (
+                "selected_trip_id" not in st.session_state
+                and auth_user is not None
+                and trips
+            ):
+                st.session_state["selected_trip_id"] = trips[0]["id"]
 
     qp_sum = st.query_params.get("summary_trip")
     if qp_sum and qp_sum.isdigit() and int(qp_sum) in trip_map:
@@ -901,9 +1166,9 @@ def main() -> None:
     if selected_id is None and "trip" in st.query_params:
         st.query_params.pop("trip", None)
 
-    if is_isolated_mode:
-        # Keep URL query params & browser cookies synchronized on every render so page reloads never lose plans.
-        _sync_query_params(trip_map, is_cloud_mode=True)
+    if is_isolated_mode or auth_user is not None:
+        # Keep URL query params & expires_at cookies synchronized so closing/reopening tabs restores login & trip.
+        _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
         selected_code = ""
         if selected_id is not None and selected_id in trip_map:
             selected_code = (
@@ -911,13 +1176,40 @@ def main() -> None:
                 or trip_map[selected_id].get("share_id")
                 or ""
             ).strip()
-        _persist_share_cookies(
+        _persist_session_cookies(
+            cookie_manager,
             st.session_state.get("known_share_ids", []),
             selected_code,
+            st.session_state.get("current_member_name", "自分"),
+            auth_token=st.session_state.get("auth_token", ""),
         )
 
     with st.sidebar:
         _render_sidebar_home_button()
+        if auth_user is not None:
+            st.caption(
+                f"ログイン中: {auth_user.get('display_name') or auth_user['username']}（ID: {auth_user['username']}）"
+            )
+            st.caption("旅行計画はアカウントに自動保存中")
+            if st.button(
+                "ログアウト",
+                key="sidebar_logout_btn",
+                use_container_width=True,
+            ):
+                _perform_logout(client, cookie_manager)
+        else:
+            st.caption(f"ログイン中: {st.session_state.get('current_member_name', '自分')}")
+            if st.button(
+                "ログイン / アカウント登録",
+                key="sidebar_open_auth_btn",
+                use_container_width=True,
+            ):
+                open_auth_dialog(
+                    client,
+                    lambda res: _apply_authenticated_session(
+                        client, cookie_manager, res
+                    ),
+                )
         if is_cloud_mode:
             st.caption("保存先: Supabaseクラウド同期")
             if st.button(
@@ -980,6 +1272,7 @@ def main() -> None:
                                 or joined["trip"].get("share_id")
                             )
                             st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state.pop("_cleared_active_trip", None)
                             st.session_state["selected_trip_id"] = joined["trip"]["id"]
                             st.query_params.pop("invite", None)
                             st.toast(f"「{joined['trip']['title']}」に参加しました。")
@@ -1017,6 +1310,7 @@ def main() -> None:
                     type="primary" if is_active else "secondary",
                     use_container_width=True,
                 ):
+                    st.session_state.pop("_cleared_active_trip", None)
                     st.session_state["selected_trip_id"] = tid
                     _sync_query_params(trip_map, is_cloud_mode=is_cloud_mode)
                     st.rerun()
@@ -1072,6 +1366,49 @@ def main() -> None:
                         if len(t_photos) > 3:
                             st.caption(f"ほか {len(t_photos) - 3} 枚")
 
+        if auth_user is not None:
+            st.markdown(
+                """
+                <style>
+                  .st-key-sidebar_delete_account_btn {
+                    display: flex;
+                    justify-content: flex-end;
+                    margin-top: 28px;
+                  }
+                  .st-key-sidebar_delete_account_btn button {
+                    background: transparent !important;
+                    border: none !important;
+                    box-shadow: none !important;
+                    color: #94A3B8 !important;
+                    padding: 2px 4px !important;
+                    min-height: 22px !important;
+                    height: auto !important;
+                  }
+                  .st-key-sidebar_delete_account_btn button p {
+                    font-size: 0.72rem !important;
+                    font-weight: 400 !important;
+                    text-decoration: underline;
+                  }
+                  .st-key-sidebar_delete_account_btn button:hover {
+                    color: #64748B !important;
+                    background: transparent !important;
+                  }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                "アカウントを消去",
+                key="sidebar_delete_account_btn",
+            ):
+                open_delete_account_dialog(
+                    client,
+                    auth_user,
+                    on_deleted=lambda: _clear_local_auth_state(
+                        client, "アカウントを消去しました。"
+                    ),
+                )
+
     invite_code = (st.query_params.get("invite") or "").strip()
     if invite_code:
         with st.container(border=True):
@@ -1102,6 +1439,7 @@ def main() -> None:
                                 or joined["trip"].get("share_id")
                             )
                             st.session_state["current_member_name"] = joined["member"]["name"]
+                            st.session_state.pop("_cleared_active_trip", None)
                             st.session_state["selected_trip_id"] = joined["trip"]["id"]
                             st.query_params.pop("invite", None)
                             st.toast(f"「{joined['trip']['title']}」に参加しました。")
@@ -1128,7 +1466,23 @@ def main() -> None:
             all_visited = client.list_visited_regions()
         except ApiClientError:
             all_visited = []
-        render_home_header(trips, all_visited)
+        render_home_header(trips, all_visited, auth_user=auth_user)
+        if auth_user is None:
+            auth_bar_l, auth_bar_r = st.columns([3.8, 1.3])
+            auth_bar_l.caption(
+                "アカウント登録・ログインをすると旅行計画が自動保存され、URLを控えなくても別の端末やブラウザから開けます。"
+            )
+            if auth_bar_r.button(
+                "ログイン / アカウント登録",
+                key="home_open_auth_btn",
+                use_container_width=True,
+            ):
+                open_auth_dialog(
+                    client,
+                    lambda res: _apply_authenticated_session(
+                        client, cookie_manager, res
+                    ),
+                )
         if trip is not None:
             _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         else:
@@ -1166,9 +1520,13 @@ def main() -> None:
                 st.session_state["selected_trip_id"] = trip["id"]
                 _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
             else:
-                trip = _ensure_default_trip(client)
+                _render_back_home_bar("計画", key_suffix="plan_empty")
+                st.info("まだ旅行計画がありません。ホーム画面の「新しい旅行を作る」または左サイドバーの「新しい旅行を設定」から作成してください。")
+                _render_create_trip_form(client, "plan_empty")
+                return
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
+        _render_plan_route_map(trip)
         _render_day_spots_map(client, trip)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
@@ -1177,7 +1535,10 @@ def main() -> None:
                 st.session_state["selected_trip_id"] = trip["id"]
                 _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
             else:
-                trip = _ensure_default_trip(client)
+                _render_back_home_bar("Wish", key_suffix="wishlist")
+                st.info("まだ旅行計画がありません。ホーム画面の「新しい旅行を作る」または左サイドバーの「新しい旅行を設定」から作成してください。")
+                _render_create_trip_form(client, "wish_empty")
+                return
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         _render_back_home_bar("Wish", key_suffix="wishlist")
         render_wishlist_tab(client, trip, on_navigate=_navigate_to)

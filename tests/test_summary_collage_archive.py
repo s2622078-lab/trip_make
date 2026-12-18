@@ -13,6 +13,12 @@ from streamlit.testing.v1 import AppTest
 
 from backend.db import init_db
 from backend.main import app
+from backend.services.collage import (
+    DEFAULT_NEWSPAPER_BODY,
+    DEFAULT_NEWSPAPER_CAPTION,
+    DEFAULT_NEWSPAPER_FOOTER,
+    DEFAULT_NEWSPAPER_HEADLINE,
+)
 from frontend.api_client import ApiClient, ApiClientError
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
@@ -76,14 +82,37 @@ def test_saved_collages_empty_save_preview_and_delete_ui(isolated_api: TestClien
     # Empty state message is shown before any collage is saved
     assert any("まだ作成されたコラージュはありません" in i.value for i in at.info)
 
-    # Switch to newspaper template -> pre-filled Japanese defaults are populated
+    # Switch to newspaper template -> inputs start empty with Japanese guide placeholders
     at.selectbox(key=f"col_tpl_{tid}").select("newspaper").run()
     assert not at.exception
-    assert at.text_input(key=f"col_headline_{tid}").value == "年末年始大お友達ツアー"
-    assert "お友達契約" in at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").value
-    assert "本日の旅メモ" in at.text_input(key=f"col_footer_{tid}").value
+    assert at.text_input(key=f"col_news_date_{tid}").value == ""
+    assert at.text_input(key=f"col_headline_{tid}").value == ""
+    assert (
+        at.text_input(key=f"col_headline_{tid}").placeholder
+        == DEFAULT_NEWSPAPER_HEADLINE
+    )
+    assert at.text_area(key=f"col_body_{tid}").value == ""
+    assert (
+        at.text_area(key=f"col_body_{tid}").placeholder
+        == DEFAULT_NEWSPAPER_BODY
+    )
+    assert at.text_input(key=f"col_footer_{tid}").value == ""
+    assert (
+        at.text_input(key=f"col_footer_{tid}").placeholder
+        == DEFAULT_NEWSPAPER_FOOTER
+    )
+    assert at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").value == ""
+    assert (
+        at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").placeholder
+        == DEFAULT_NEWSPAPER_CAPTION
+    )
 
-    # User can edit headline and generate/save collage preview
+    # Blank submission still succeeds cleanly using placeholder fallbacks
+    at.button(key=f"gen_col_btn_{tid}").click().run()
+    assert not at.exception
+    assert f"collage_png_{tid}" in at.session_state
+
+    # User can type custom headline and generate/save collage preview
     at.text_input(key=f"col_headline_{tid}").input("沖縄ブルーメモリー")
     at.button(key=f"gen_col_btn_{tid}").click().run()
     assert not at.exception

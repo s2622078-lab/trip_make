@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -14,6 +16,7 @@ import httpx
 
 from backend.config import SupabaseSettings, generate_share_code, get_supabase_settings
 from backend.db import db_session, get_db_path, get_uploads_dir, init_db
+from backend.services.auth_utils import is_iso_timestamp_expired
 
 SAFE_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
 _SQLITE_INIT_LOCK = threading.Lock()
@@ -33,6 +36,17 @@ def _get_pooled_supabase_client(settings: SupabaseSettings) -> httpx.Client:
             )
             _SUPABASE_POOLED_CLIENTS[key] = client
         return client
+
+
+def _reset_pooled_supabase_client(settings: SupabaseSettings) -> None:
+    key = (settings.url, settings.key)
+    with _SUPABASE_CLIENT_LOCK:
+        old = _SUPABASE_POOLED_CLIENTS.pop(key, None)
+    if old is not None and not old.is_closed:
+        try:
+            old.close()
+        except Exception:
+            pass
 
 
 class StorageRepositoryError(RuntimeError):
@@ -246,9 +260,10 @@ class SqliteRepository:
                 ),
             )
             trip_id = cur.lastrowid
+            organizer_name = (data.get("organizer_name") or "自分").strip() or "自分"
             conn.execute(
-                "INSERT OR IGNORE INTO trip_members (trip_id, name, role) VALUES (?, '自分', '幹事')",
-                (trip_id,),
+                "INSERT OR IGNORE INTO trip_members (trip_id, name, role) VALUES (?, ?, '幹事')",
+                (trip_id, organizer_name),
             )
             row = conn.execute(
                 "SELECT * FROM trips WHERE id = ?", (trip_id,)
@@ -312,12 +327,21 @@ class SqliteRepository:
 
     def delete_trip(self, trip_id: int) -> None:
         with db_session() as conn:
+            trip_row = conn.execute(
+                "SELECT share_code, share_id FROM trips WHERE id = ?", (trip_id,)
+            ).fetchone()
             photo_rows = conn.execute(
                 "SELECT file_path FROM photos WHERE trip_id = ?", (trip_id,)
             ).fetchall()
             collage_rows = conn.execute(
                 "SELECT file_path FROM collages WHERE trip_id = ?", (trip_id,)
             ).fetchall()
+            if trip_row:
+                code = (trip_row["share_code"] or trip_row["share_id"] or "").strip().upper()
+                if code:
+                    conn.execute(
+                        "DELETE FROM user_trips WHERE UPPER(share_code) = ?", (code,)
+                    )
             conn.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
 
         uploads_dir = get_uploads_dir()
@@ -787,6 +811,36 @@ class SqliteRepository:
             ).fetchone()
             return dict(row)
 
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        fields: list[str] = []
+        values: list[Any] = []
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                val = data[col]
+                if col == "flight_search_results" and isinstance(val, (dict, list)):
+                    val = json.dumps(val, ensure_ascii=False)
+                fields.append(f"{col} = ?")
+                values.append(val)
+        with db_session() as conn:
+            if fields:
+                values.append(member_id)
+                conn.execute(
+                    f"UPDATE trip_members SET {', '.join(fields)} WHERE id = ?",
+                    tuple(values),
+                )
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (member_id,)
+            ).fetchone()
+            return dict(row)
+
     def delete_member(self, member_id: int) -> None:
         with db_session() as conn:
             conn.execute("DELETE FROM trip_members WHERE id = ?", (member_id,))
@@ -824,6 +878,153 @@ class SqliteRepository:
         with db_session() as conn:
             conn.execute("DELETE FROM trip_comments WHERE id = ?", (comment_id,))
 
+    # --- Authentication & User Trips ---
+    def get_user_by_username_key(self, username_key: str) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_users WHERE username_key = ? LIMIT 1",
+                (username_key,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: int | str) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM app_users WHERE id = ? LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_user(
+        self,
+        username: str,
+        username_key: str,
+        display_name: str,
+        password_hash: str,
+    ) -> dict[str, Any]:
+        with db_session() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO app_users (username, username_key, display_name, password_hash)
+                VALUES (?, ?, ?, ?)
+                """,
+                (username, username_key, display_name, password_hash),
+            )
+            row = conn.execute(
+                "SELECT * FROM app_users WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return dict(row)
+
+    def create_session(
+        self, user_id: int | str, token_hash: str, expires_at: str
+    ) -> None:
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_sessions (user_id, token_hash, expires_at)
+                VALUES (?, ?, ?)
+                """,
+                (int(user_id), token_hash, expires_at),
+            )
+
+    def get_user_by_session_token_hash(self, token_hash: str) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                """
+                SELECT s.id AS session_id, s.expires_at,
+                       u.id, u.username, u.username_key, u.display_name, u.created_at
+                FROM app_sessions s
+                JOIN app_users u ON u.id = s.user_id
+                WHERE s.token_hash = ?
+                LIMIT 1
+                """,
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            if is_iso_timestamp_expired(row["expires_at"]):
+                conn.execute("DELETE FROM app_sessions WHERE id = ?", (row["session_id"],))
+                return None
+            return {
+                "id": row["id"],
+                "username": row["username"],
+                "username_key": row["username_key"],
+                "display_name": row["display_name"],
+                "created_at": row["created_at"],
+            }
+
+    def delete_session(self, token_hash: str) -> None:
+        with db_session() as conn:
+            conn.execute("DELETE FROM app_sessions WHERE token_hash = ?", (token_hash,))
+
+    def delete_user(
+        self, user_id: int | str, token_hash: str | None = None
+    ) -> None:
+        del token_hash
+        with db_session() as conn:
+            uid = int(user_id)
+            conn.execute("DELETE FROM app_sessions WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM user_trips WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM app_users WHERE id = ?", (uid,))
+
+    def list_user_share_codes(self, user_id: int | str) -> list[str]:
+        with db_session() as conn:
+            rows = conn.execute(
+                """
+                SELECT ut.share_code
+                FROM user_trips ut
+                WHERE ut.user_id = ?
+                  AND EXISTS (
+                      SELECT 1 FROM trips t
+                      WHERE UPPER(COALESCE(t.share_code, '')) = UPPER(ut.share_code)
+                         OR UPPER(COALESCE(t.share_id, '')) = UPPER(ut.share_code)
+                  )
+                ORDER BY ut.id DESC
+                """,
+                (int(user_id),),
+            ).fetchall()
+            codes: list[str] = []
+            for r in rows:
+                c = (r["share_code"] or "").strip().upper()
+                if c and c not in codes:
+                    codes.append(c)
+            return codes
+
+    def add_user_share_codes(
+        self, user_id: int | str, share_codes: list[str]
+    ) -> list[str]:
+        candidates: list[str] = []
+        for raw in share_codes:
+            c = (raw or "").strip().upper()
+            if c and SAFE_SHARE_ID_RE.match(c) and c not in candidates:
+                candidates.append(c)
+        if candidates:
+            existing_trips = self.list_trips(share_ids=candidates)
+            valid_codes = {
+                (t.get("share_code") or t.get("share_id") or "").strip().upper()
+                for t in existing_trips
+            }
+            with db_session() as conn:
+                for code in candidates:
+                    if code in valid_codes:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO user_trips (user_id, share_code) VALUES (?, ?)",
+                            (int(user_id), code),
+                        )
+        return self.list_user_share_codes(user_id)
+
+    def remove_user_share_code(
+        self, user_id: int | str, share_code: str
+    ) -> list[str]:
+        clean = (share_code or "").strip().upper()
+        if clean:
+            with db_session() as conn:
+                conn.execute(
+                    "DELETE FROM user_trips WHERE user_id = ? AND UPPER(share_code) = ?",
+                    (int(user_id), clean),
+                )
+        return self.list_user_share_codes(user_id)
+
 
 class SupabaseRepository:
     """Supabase PostgreSQL (PostgREST) + Supabase Storage implementation."""
@@ -850,7 +1051,12 @@ class SupabaseRepository:
             with httpx.Client(timeout=timeout, transport=self.transport) as client:
                 return client.request(method, url, **kwargs)
         client = _get_pooled_supabase_client(self.settings)
-        return client.request(method, url, timeout=timeout, **kwargs)
+        try:
+            return client.request(method, url, timeout=timeout, **kwargs)
+        except httpx.RequestError:
+            _reset_pooled_supabase_client(self.settings)
+            fresh = _get_pooled_supabase_client(self.settings)
+            return fresh.request(method, url, timeout=timeout, **kwargs)
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
@@ -885,7 +1091,7 @@ class SupabaseRepository:
             )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
-                f"Supabaseへの通信に失敗しました: {exc}"
+                f"Supabase ({self.settings.url}) への通信に失敗しました: {exc}"
             ) from exc
 
         if resp.status_code >= 400:
@@ -1001,7 +1207,8 @@ class SupabaseRepository:
             "POST", "trips", json_body=payload, prefer="return=representation"
         )
         created = _normalize_trip_row(rows[0])
-        self.add_member(created["id"], "自分", "幹事", ignore_existing=True)
+        organizer_name = (data.get("organizer_name") or "自分").strip() or "自分"
+        self.add_member(created["id"], organizer_name, "幹事", ignore_existing=True)
         return created
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
@@ -1049,11 +1256,20 @@ class SupabaseRepository:
         return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def delete_trip(self, trip_id: int) -> None:
+        trip = self.get_trip(trip_id)
         photos = self.list_photos(trip_id)
         for ph in photos:
             self._delete_storage_object(ph["file_path"])
         for col in self.list_collages(trip_id):
             self._delete_storage_object(col["file_path"])
+        if trip:
+            code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+            if code:
+                try:
+                    self._rest("DELETE", "user_trips", params={"share_code": f"eq.{code}"})
+                except StorageRepositoryError as exc:
+                    if not self._is_missing_auth_table_error(exc):
+                        raise
         self._rest("DELETE", "trips", params={"id": f"eq.{trip_id}"})
 
     # --- Date Candidates ---
@@ -1268,7 +1484,7 @@ class SupabaseRepository:
 
     def read_photo_bytes(self, rel_path: str) -> bytes | None:
         parts = [seg for seg in rel_path.split("/") if seg]
-        if len(parts) != 2 or ".." in parts:
+        if len(parts) != 2 or ".." in parts or not parts[0].isdigit():
             return None
         encoded_path = "/".join(quote(seg, safe="") for seg in parts)
         auth_url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
@@ -1480,6 +1696,35 @@ class SupabaseRepository:
         )
         return rows[0]
 
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                payload[col] = data[col]
+        if not payload:
+            rows = self._rest(
+                "GET",
+                "trip_members",
+                params={"id": f"eq.{member_id}", "limit": "1"},
+            )
+            return rows[0]
+        rows = self._rest(
+            "PATCH",
+            "trip_members",
+            params={"id": f"eq.{member_id}"},
+            json_body=payload,
+            prefer="return=representation",
+        )
+        return rows[0]
+
     def delete_member(self, member_id: int) -> None:
         self._rest("DELETE", "trip_members", params={"id": f"eq.{member_id}"})
 
@@ -1523,6 +1768,323 @@ class SupabaseRepository:
 
     def delete_comment(self, comment_id: int) -> None:
         self._rest("DELETE", "trip_comments", params={"id": f"eq.{comment_id}"})
+
+    # --- Authentication & User Trips (PostgREST with private Storage fallback) ---
+    @staticmethod
+    def _is_missing_auth_table_error(exc: StorageRepositoryError) -> bool:
+        msg = str(exc)
+        if "PGRST205" in msg or "42P01" in msg:
+            return True
+        if "(404)" in msg and any(
+            tbl in msg for tbl in ("app_users", "app_sessions", "user_trips")
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _user_storage_key(username_key: str) -> str:
+        digest = hashlib.sha256(username_key.encode("utf-8")).hexdigest()
+        return f"_auth/users/{digest}.json"
+
+    @staticmethod
+    def _session_storage_key(token_hash: str) -> str:
+        return f"_auth/sessions/{token_hash}.json"
+
+    def _read_storage_json(self, rel_path: str) -> dict[str, Any] | None:
+        encoded_path = "/".join(quote(seg, safe="") for seg in rel_path.split("/"))
+        url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
+        try:
+            resp = self._http_request("GET", url, timeout=15.0, headers=self._headers())
+            if resp.status_code == 200 and resp.content:
+                return json.loads(resp.content.decode("utf-8"))
+        except Exception:
+            return None
+        return None
+
+    def _write_storage_json(self, rel_path: str, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._upload_storage_object(rel_path, raw, "application/json")
+
+    def get_user_by_username_key(self, username_key: str) -> dict[str, Any] | None:
+        try:
+            rows = self._rest(
+                "GET",
+                "app_users",
+                params={"username_key": f"eq.{username_key}", "limit": "1"},
+            )
+            return rows[0] if rows else None
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            return self._read_storage_json(self._user_storage_key(username_key))
+
+    def get_user_by_id(self, user_id: int | str) -> dict[str, Any] | None:
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            ukey = user_id[5:]
+            return self._read_storage_json(self._user_storage_key(ukey))
+        try:
+            rows = self._rest(
+                "GET",
+                "app_users",
+                params={"id": f"eq.{user_id}", "limit": "1"},
+            )
+            return rows[0] if rows else None
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            return None
+
+    def create_user(
+        self,
+        username: str,
+        username_key: str,
+        display_name: str,
+        password_hash: str,
+    ) -> dict[str, Any]:
+        try:
+            rows = self._rest(
+                "POST",
+                "app_users",
+                json_body={
+                    "username": username,
+                    "username_key": username_key,
+                    "display_name": display_name,
+                    "password_hash": password_hash,
+                },
+                prefer="return=representation",
+            )
+            return rows[0]
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            record = {
+                "id": f"sb_u:{username_key}",
+                "username": username,
+                "username_key": username_key,
+                "display_name": display_name,
+                "password_hash": password_hash,
+                "share_codes": [],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self._write_storage_json(self._user_storage_key(username_key), record)
+            return record
+
+    def create_session(
+        self, user_id: int | str, token_hash: str, expires_at: str
+    ) -> None:
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            self._write_storage_json(
+                self._session_storage_key(token_hash),
+                {
+                    "user_id": user_id,
+                    "username_key": user_id[5:],
+                    "expires_at": expires_at,
+                },
+            )
+            return
+        try:
+            self._rest(
+                "POST",
+                "app_sessions",
+                json_body={
+                    "user_id": int(user_id),
+                    "token_hash": token_hash,
+                    "expires_at": expires_at,
+                },
+                prefer="return=representation",
+            )
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            raise
+
+    def get_user_by_session_token_hash(self, token_hash: str) -> dict[str, Any] | None:
+        try:
+            sess_rows = self._rest(
+                "GET",
+                "app_sessions",
+                params={"token_hash": f"eq.{token_hash}", "limit": "1"},
+            )
+            if not sess_rows:
+                return None
+            sess = sess_rows[0]
+            if is_iso_timestamp_expired(sess.get("expires_at", "")):
+                self._rest("DELETE", "app_sessions", params={"id": f"eq.{sess['id']}"})
+                return None
+            user = self.get_user_by_id(sess["user_id"])
+            if not user:
+                return None
+            return {
+                "id": user["id"],
+                "username": user["username"],
+                "username_key": user["username_key"],
+                "display_name": user["display_name"],
+                "created_at": user.get("created_at", ""),
+            }
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            sess = self._read_storage_json(self._session_storage_key(token_hash))
+            if not sess:
+                return None
+            if is_iso_timestamp_expired(sess.get("expires_at", "")):
+                self._delete_storage_object(self._session_storage_key(token_hash))
+                return None
+            ukey = sess.get("username_key", "")
+            user = self._read_storage_json(self._user_storage_key(ukey)) if ukey else None
+            if not user:
+                return None
+            return {
+                "id": user["id"],
+                "username": user["username"],
+                "username_key": user["username_key"],
+                "display_name": user["display_name"],
+                "created_at": user.get("created_at", ""),
+            }
+
+    def delete_session(self, token_hash: str) -> None:
+        try:
+            self._rest(
+                "DELETE",
+                "app_sessions",
+                params={"token_hash": f"eq.{token_hash}"},
+            )
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            self._delete_storage_object(self._session_storage_key(token_hash))
+
+    def delete_user(
+        self, user_id: int | str, token_hash: str | None = None
+    ) -> None:
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            ukey = user_id[5:]
+            self._delete_storage_object(self._user_storage_key(ukey))
+            if token_hash:
+                self._delete_storage_object(self._session_storage_key(token_hash))
+            return
+        try:
+            self._rest("DELETE", "app_sessions", params={"user_id": f"eq.{user_id}"})
+            self._rest("DELETE", "user_trips", params={"user_id": f"eq.{user_id}"})
+            self._rest("DELETE", "app_users", params={"id": f"eq.{user_id}"})
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            if token_hash:
+                self._delete_storage_object(self._session_storage_key(token_hash))
+
+    def list_user_share_codes(self, user_id: int | str) -> list[str]:
+        raw_codes: list[str] = []
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            user = self._read_storage_json(self._user_storage_key(user_id[5:]))
+            if user:
+                raw_codes = [
+                    str(c).strip().upper()
+                    for c in (user.get("share_codes") or [])
+                    if str(c).strip()
+                ]
+        else:
+            try:
+                rows = (
+                    self._rest(
+                        "GET",
+                        "user_trips",
+                        params={
+                            "user_id": f"eq.{user_id}",
+                            "order": "id.desc",
+                        },
+                    )
+                    or []
+                )
+                for r in rows:
+                    c = (r.get("share_code") or "").strip().upper()
+                    if c and c not in raw_codes:
+                        raw_codes.append(c)
+            except StorageRepositoryError as exc:
+                if not self._is_missing_auth_table_error(exc):
+                    raise
+                return []
+
+        if not raw_codes:
+            return []
+        existing = self.list_trips(share_ids=raw_codes)
+        valid_set = {
+            (t.get("share_code") or t.get("share_id") or "").strip().upper()
+            for t in existing
+        }
+        return [c for c in raw_codes if c in valid_set]
+
+    def add_user_share_codes(
+        self, user_id: int | str, share_codes: list[str]
+    ) -> list[str]:
+        candidates: list[str] = []
+        for raw in share_codes:
+            c = (raw or "").strip().upper()
+            if c and SAFE_SHARE_ID_RE.match(c) and c not in candidates:
+                candidates.append(c)
+        if candidates:
+            existing = self.list_trips(share_ids=candidates)
+            valid_codes = [
+                c
+                for c in candidates
+                if c
+                in {
+                    (t.get("share_code") or t.get("share_id") or "").strip().upper()
+                    for t in existing
+                }
+            ]
+            if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+                ukey = user_id[5:]
+                user = self._read_storage_json(self._user_storage_key(ukey))
+                if user is not None:
+                    cur_list = [
+                        str(x).strip().upper()
+                        for x in (user.get("share_codes") or [])
+                        if str(x).strip()
+                    ]
+                    for vc in valid_codes:
+                        if vc not in cur_list:
+                            cur_list.insert(0, vc)
+                    user["share_codes"] = cur_list
+                    self._write_storage_json(self._user_storage_key(ukey), user)
+            else:
+                for vc in valid_codes:
+                    self._rest(
+                        "POST",
+                        "user_trips",
+                        params={"on_conflict": "user_id,share_code"},
+                        json_body={"user_id": int(user_id), "share_code": vc},
+                        prefer="resolution=merge-duplicates,return=representation",
+                    )
+        return self.list_user_share_codes(user_id)
+
+    def remove_user_share_code(
+        self, user_id: int | str, share_code: str
+    ) -> list[str]:
+        clean = (share_code or "").strip().upper()
+        if not clean:
+            return self.list_user_share_codes(user_id)
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            ukey = user_id[5:]
+            user = self._read_storage_json(self._user_storage_key(ukey))
+            if user is not None:
+                user["share_codes"] = [
+                    str(c).strip().upper()
+                    for c in (user.get("share_codes") or [])
+                    if str(c).strip().upper() != clean
+                ]
+                self._write_storage_json(self._user_storage_key(ukey), user)
+            return self.list_user_share_codes(user_id)
+        try:
+            self._rest(
+                "DELETE",
+                "user_trips",
+                params={"user_id": f"eq.{user_id}", "share_code": f"eq.{clean}"},
+            )
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+        return self.list_user_share_codes(user_id)
 
 
 def get_repository() -> SqliteRepository | SupabaseRepository:

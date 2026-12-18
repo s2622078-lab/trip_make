@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import socket
 from datetime import date, datetime, timedelta
+import os
 from typing import Any, Callable
 
 import streamlit as st
@@ -13,15 +16,44 @@ from backend.services.flight_search import (
     generate_flight_date_pairs,
 )
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.dialogs import open_delete_trip_dialog
+from frontend.tabs.dialogs import open_delete_trip_dialog, open_leave_trip_dialog
 from frontend.tabs.itinerary import render_itinerary_tab
 from frontend.tabs.schedule_bookings import booking_type_to_category
+
+
+def _resolve_share_base_url() -> str:
+    """Resolve the best accessible base URL (env override -> request Host -> LAN IP -> localhost)."""
+    env_url = (os.environ.get("APP_SHARE_BASE_URL") or "").strip().rstrip("/")
+    if env_url:
+        return env_url
+
+    try:
+        headers = st.context.headers
+        host = (headers.get("host") or "").strip()
+        if host and not host.startswith(("127.0.0.1", "localhost")):
+            proto = "https" if headers.get("x-forwarded-proto") == "https" else "http"
+            return f"{proto}://{host}"
+    except Exception:
+        pass
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.2)
+            s.connect(("8.8.8.8", 80))
+            lan_ip = s.getsockname()[0]
+            if lan_ip and not lan_ip.startswith("127."):
+                return f"http://{lan_ip}:8501"
+    except OSError:
+        pass
+
+    return "http://127.0.0.1:8501"
 
 
 def _render_share_and_members_panel(
     client: ApiClient,
     trip: dict[str, Any],
     total_estimated: int,
+    on_left: Callable[[], None] | None = None,
 ) -> None:
     """Render member management, invite code/URL sharing, and group memo board."""
     trip_id = trip["id"]
@@ -106,15 +138,64 @@ def _render_share_and_members_panel(
                         except ApiClientError as exc:
                             st.error(str(exc))
 
+            st.markdown(
+                f"""
+                <style>
+                  .st-key-members_leave_trip_btn_{trip_id} {{
+                    display: flex;
+                    justify-content: flex-end;
+                    margin-top: 12px;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button {{
+                    background: transparent !important;
+                    border: none !important;
+                    box-shadow: none !important;
+                    color: #94A3B8 !important;
+                    padding: 2px 4px !important;
+                    min-height: 22px !important;
+                    height: auto !important;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button p {{
+                    font-size: 0.72rem !important;
+                    font-weight: 400 !important;
+                    text-decoration: underline;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button:hover {{
+                    color: #64748B !important;
+                    background: transparent !important;
+                  }}
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                "この計画から抜ける",
+                key=f"members_leave_trip_btn_{trip_id}",
+            ):
+                cur_m = (
+                    (st.session_state.get("auth_user") or {}).get("display_name")
+                    or st.session_state.get("current_member_name")
+                    or ""
+                )
+                open_leave_trip_dialog(
+                    client,
+                    trip,
+                    member_name=str(cur_m),
+                    on_left=on_left or st.rerun,
+                )
+
         with col_share:
+            invite_url = f"{_resolve_share_base_url()}/?invite={share_info['share_code']}"
+            share_text = f"{share_info['share_summary_text']}\n招待URL: {invite_url}"
+
             st.markdown("#### 招待コード・共有")
-            st.caption("他の人に下の参加コードまたは招待パラメータを共有すると、この旅行に参加できます。")
+            st.caption("他の人に下の参加コードまたは招待URLを共有すると、この旅行に参加できます。")
             st.markdown("**参加コード**")
             st.code(share_info["share_code"], language=None)
-            st.markdown("**招待URLパラメータ（末尾に付けて共有）**")
-            st.code(f"?invite={share_info['share_code']}", language=None)
+            st.markdown("**招待URL（そのまま開いて共有）**")
+            st.code(invite_url, language=None)
             st.markdown("**LINE等への共有テキスト**")
-            st.code(share_info["share_summary_text"], language=None)
+            st.code(share_text, language=None)
 
         st.divider()
         default_author = (
@@ -177,16 +258,29 @@ def _render_trip_comments_fragment(
                     st.error(str(exc))
 
 
-def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> None:
+def _render_trip_condition_editor(
+    client: ApiClient,
+    trip: dict[str, Any],
+    active_member: dict[str, Any] | None = None,
+) -> None:
     """計画画面の中で出発地・目的地・出発可能期間・泊数・予算を直接編集できるようにする."""
     trip_id = trip["id"]
+    member_key = active_member["id"] if active_member else "shared"
+    member_label = f"（{active_member['name']} の個人設定）" if active_member else "（共有設定）"
     needs_setup = not (trip.get("origin") or "").strip() or not (trip.get("destination") or "").strip()
 
-    with st.expander("旅行の条件を設定・変更（出発地・目的地・期間・予算）", expanded=needs_setup):
-        with st.form(f"plan_edit_trip_form_{trip_id}"):
+    with st.expander(
+        f"旅行の条件を設定・変更{member_label}（出発地・目的地・期間・予算）",
+        expanded=needs_setup,
+    ):
+        with st.form(f"plan_edit_trip_form_{trip_id}_{member_key}"):
             c1, c2, c3 = st.columns([1.4, 1, 1])
             title_val = c1.text_input("旅行タイトル（任意）", value=trip.get("title") or "")
-            origin_val = c2.text_input("出発地", value=trip.get("origin") or "", placeholder="例: 東京")
+            origin_val = c2.text_input(
+                f"出発地{member_label}",
+                value=trip.get("origin") or "",
+                placeholder="例: 東京",
+            )
             dest_val = c3.text_input("目的地", value=trip.get("destination") or "", placeholder="例: 京都")
 
             d1, d2, d3, d4 = st.columns([1.1, 1.1, 0.8, 1])
@@ -205,7 +299,7 @@ def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> No
                 value=int(trip.get("nights") or 2),
             )
             budget_val = d4.number_input(
-                "総予算 (円)",
+                f"予算 (円){member_label}",
                 min_value=0,
                 step=5000,
                 value=int(trip.get("budget") or 50000),
@@ -219,18 +313,27 @@ def _render_trip_condition_editor(client: ApiClient, trip: dict[str, Any]) -> No
                         f"{dest_val.strip()}ゆる旅" if dest_val.strip() else "マイゆる旅"
                     )
                     try:
-                        client.update_trip(
-                            trip_id,
-                            {
-                                "title": auto_title,
-                                "origin": origin_val.strip(),
-                                "destination": dest_val.strip(),
-                                "start_window": start_val.isoformat(),
-                                "end_window": end_val.isoformat(),
-                                "nights": int(nights_val),
-                                "budget": int(budget_val),
-                            },
-                        )
+                        trip_payload: dict[str, Any] = {
+                            "title": auto_title,
+                            "destination": dest_val.strip(),
+                            "start_window": start_val.isoformat(),
+                            "end_window": end_val.isoformat(),
+                            "nights": int(nights_val),
+                        }
+                        if active_member:
+                            client.update_trip(trip_id, trip_payload)
+                            client.update_member_plan(
+                                trip_id,
+                                active_member["id"],
+                                {
+                                    "origin": origin_val.strip(),
+                                    "budget": int(budget_val),
+                                },
+                            )
+                        else:
+                            trip_payload["origin"] = origin_val.strip()
+                            trip_payload["budget"] = int(budget_val)
+                            client.update_trip(trip_id, trip_payload)
                         st.success("条件を更新しました！")
                         st.rerun()
                     except ApiClientError as exc:
@@ -562,29 +665,29 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             else (trip.get("destination") or "京都")
         )
 
+        st.markdown("**1. 検索対象 & 移動手段（即時切替）**")
+        tg1, tg2 = st.columns(2)
+        do_flights = tg1.checkbox(
+            "移動方法を検索する",
+            value=True,
+            key=f"fs_do_flights_{trip_id}",
+        )
+        do_hotels = tg2.checkbox(
+            "宿も一緒に検索する",
+            value=True,
+            key=f"fs_do_hotels_{trip_id}",
+        )
+
+        st.caption("対象の移動手段（飛行機 / それ以外を選択）")
+        tm1, tm2 = st.columns(2)
+        use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
+        use_other_transit = tm2.checkbox(
+            "それ以外（新幹線・電車・路線バス）",
+            value=True,
+            key=f"tm_other_{trip_id}",
+        )
+
         with st.form(f"flight_search_form_{trip_id}"):
-            st.markdown("**1. 検索対象 & チェックボックス条件**")
-            tg1, tg2 = st.columns(2)
-            do_flights = tg1.checkbox(
-                "移動方法を検索する",
-                value=True,
-                key=f"fs_do_flights_{trip_id}",
-            )
-            do_hotels = tg2.checkbox(
-                "宿も一緒に検索する",
-                value=True,
-                key=f"fs_do_hotels_{trip_id}",
-            )
-
-            st.caption("対象の移動手段（飛行機 / それ以外を選択）")
-            tm1, tm2 = st.columns(2)
-            use_plane = tm1.checkbox("飛行機", value=True, key=f"tm_plane_{trip_id}")
-            use_other_transit = tm2.checkbox(
-                "それ以外（新幹線・電車・路線バス）",
-                value=True,
-                key=f"tm_other_{trip_id}",
-            )
-
             st.caption("移動・航空券オプション（チェックボックス）")
             fo1, fo2, fo3 = st.columns(3)
             nonstop_only = fo1.checkbox(
@@ -1229,6 +1332,23 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 )
 
 
+def _build_member_trip(
+    trip: dict[str, Any], member: dict[str, Any] | None
+) -> dict[str, Any]:
+    """共有の trip に、選択中メンバーの個人設定（出発地・予算・航空券）を上書きする."""
+    merged = dict(trip)
+    if not member:
+        return merged
+    for key in (
+        "origin",
+        "budget",
+        "estimated_flight_price",
+        "flight_search_results",
+        "flight_searched_at",
+    ):
+        if member.get(key) is not None:
+            merged[key] = member[key]
+    return merged
 def render_plan_page(
     client: ApiClient,
     trip: dict[str, Any],
@@ -1249,19 +1369,48 @@ def render_plan_page(
     if h_del.button("旅行を削除", key=f"plan_delete_trip_btn_{trip_id}", use_container_width=True):
         open_delete_trip_dialog(client, trip, on_deleted=lambda: on_navigate("home"))
 
-    _render_trip_condition_editor(client, trip)
+    # 個人プラン切り替え
+    try:
+        members = client.list_members(trip_id)
+    except ApiClientError:
+        members = []
 
-    # Real-time compact budget meter
+    active_member: dict[str, Any] | None = None
+    if members:
+        member_names = [m["name"] for m in members]
+        default_name = st.session_state.get("current_member_name")
+        default_idx = member_names.index(default_name) if default_name in member_names else 0
+        selected_name = st.selectbox(
+            "表示・編集するメンバー（出発地・予算が個人別に切り替わります）",
+            options=member_names,
+            index=default_idx,
+            key=f"plan_active_member_{trip_id}",
+        )
+        st.session_state["current_member_name"] = selected_name
+        active_member = next((m for m in members if m["name"] == selected_name), None)
+
+    effective_trip = _build_member_trip(trip, active_member)
+
     try:
         summary = client.get_summary(trip_id)
     except ApiClientError as exc:
         st.error(str(exc))
         return
 
-    budget = summary["budget"]
+    budget = int(effective_trip.get("budget") or 0)
     total_est = summary["total_estimated"]
-    remaining = summary["remaining"]
+    remaining = budget - total_est
 
+    _render_share_and_members_panel(
+        client,
+        effective_trip,
+        total_estimated=total_est,
+        on_left=lambda: on_navigate("home"),
+    )
+
+    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
+
+    # Real-time compact budget meter
     with st.container(border=True):
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("設定予算", f"¥{budget:,}")
@@ -1277,15 +1426,13 @@ def render_plan_page(
             ratio = min(1.0, total_est / budget)
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
 
-    _render_share_and_members_panel(client, trip, total_estimated=total_est)
-
-    _render_recommendations_panel(client, trip)
+    _render_recommendations_panel(client, effective_trip)
 
     st.divider()
 
     render_itinerary_tab(
         client,
-        trip,
+        effective_trip,
         on_navigate=on_navigate,
         show_budget_meter=False,
     )

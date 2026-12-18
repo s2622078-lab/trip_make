@@ -398,6 +398,19 @@ class TripMemberResponse(BaseModel):
     role: str
     joined_at: str
 
+    origin: Optional[str] = None
+    budget: Optional[int] = None
+    estimated_flight_price: Optional[int] = None
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
+
+
+class TripMemberPlanUpdate(BaseModel):
+    origin: Optional[str] = Field(default=None, max_length=100)
+    budget: Optional[int] = Field(default=None, ge=0)
+    estimated_flight_price: Optional[int] = Field(default=None, ge=0)
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
 
 class TripJoinRequest(BaseModel):
     share_code: str = Field(min_length=1, max_length=32)
@@ -408,6 +421,10 @@ class TripJoinRequest(BaseModel):
 class TripJoinResponse(BaseModel):
     trip: TripResponse
     member: TripMemberResponse
+
+
+class TripLeaveRequest(BaseModel):
+    member_name: str = Field(default="", max_length=60)
 
 
 class TripCommentCreate(BaseModel):
@@ -443,6 +460,48 @@ class SyncSummaryResponse(BaseModel):
     synced_photos: int
     synced_regions: int
     share_ids: list[str]
+
+
+# --- Authentication ---
+
+
+class AuthUserResponse(BaseModel):
+    id: int | str
+    username: str
+    display_name: str
+    created_at: str = ""
+
+
+class AuthRegisterRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    display_name: str = Field(default="", max_length=60)
+    claim_share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    claim_share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthClaimTripsRequest(BaseModel):
+    share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthDeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AuthSessionResponse(BaseModel):
+    token: str
+    user: AuthUserResponse
+    share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthMeResponse(BaseModel):
+    user: AuthUserResponse
+    share_codes: list[str] = Field(default_factory=list)
 
 
 # --- Flight Search (SerpApi) ---

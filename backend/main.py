@@ -19,7 +19,7 @@ from backend.repository import (
     SupabaseRepository,
     get_repository,
 )
-from backend.routers import bookings, collaboration, photos, regions, trips, wish_items
+from backend.routers import auth, bookings, collaboration, photos, regions, trips, wish_items
 from backend.schemas import SyncSummaryResponse
 from backend.services.supabase_sync import sync_sqlite_to_supabase
 
@@ -65,7 +65,7 @@ def _record_mutation_revisions(method: str, path: str) -> None:
         return
     if method == "POST" and (path in _READONLY_POST_PATHS or path.endswith("/collage")):
         return
-    if path == "/api/sync/sqlite-to-supabase":
+    if path == "/api/sync/sqlite-to-supabase" or path.startswith("/api/auth/"):
         revisions.bump("all")
         return
     if path == "/api/trips":
@@ -137,6 +137,8 @@ def _record_mutation_revisions(method: str, path: str) -> None:
         revisions.bump("collages", trip_id)
     elif sub == "members":
         revisions.bump_many(("members", trip_id), ("share_info", trip_id))
+    elif sub == "leave":
+        revisions.bump_many(("trips", None), ("members", trip_id), ("share_info", trip_id))
     elif sub == "comments":
         revisions.bump("comments", trip_id)
     elif sub == "flight-search":
@@ -212,6 +214,7 @@ def serve_upload(trip_id: int, filename: str):
     )
 
 
+app.include_router(auth.router)
 app.include_router(collaboration.router)
 app.include_router(trips.router)
 app.include_router(wish_items.router)
