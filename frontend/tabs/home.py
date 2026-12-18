@@ -793,7 +793,16 @@ def render_home_page(
                 st.session_state["home_show_trip_edit"] = False
                 st.rerun()
         else:
-            _, status_col, edit_col, del_col = st.columns([1.8, 1.4, 1.0, 1.0])
+            _, status_col, new_col, edit_col, del_col = st.columns([0.8, 1.3, 1.4, 1.0, 1.0])
+            if new_col.button(
+                "新しい旅行を設定",
+                key="home_new_trip_btn",
+                use_container_width=True,
+            ):
+                st.session_state.pop("selected_trip_id", None)
+                st.query_params.pop("trip", None)
+                st.session_state["home_show_trip_edit"] = False
+                st.rerun()
         status_col.selectbox(
             "旅行ステータス",
             options=status_options,
