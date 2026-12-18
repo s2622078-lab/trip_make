@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
 
 
 @pytest.fixture()
-def isolated_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def isolated_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
     init_db()
     with TestClient(app) as tc:
