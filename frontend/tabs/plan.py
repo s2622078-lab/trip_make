@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import socket
 from datetime import date, datetime, timedelta
 import os
 from typing import Any, Callable
@@ -19,22 +21,32 @@ from frontend.tabs.itinerary import render_itinerary_tab
 from frontend.tabs.schedule_bookings import booking_type_to_category
 
 
-def _resolve_share_base_url(client: ApiClient | None = None) -> str:
-    """Resolve the public base URL for share/invite links."""
-    if client is not None:
-        try:
-            url = (client.storage_info().get("app_public_url") or "").strip().rstrip("/")
-            if url:
-                return url
-        except Exception:
-            pass
+def _resolve_share_base_url() -> str:
+    """Resolve the best accessible base URL (env override -> request Host -> LAN IP -> localhost)."""
+    env_url = (os.environ.get("APP_SHARE_BASE_URL") or "").strip().rstrip("/")
+    if env_url:
+        return env_url
+
     try:
-        sec_url = str(st.secrets.get("APP_PUBLIC_URL", "") or "").strip().rstrip("/")
-        if sec_url:
-            return sec_url
+        headers = st.context.headers
+        host = (headers.get("host") or "").strip()
+        if host and not host.startswith(("127.0.0.1", "localhost")):
+            proto = "https" if headers.get("x-forwarded-proto") == "https" else "http"
+            return f"{proto}://{host}"
     except Exception:
         pass
-    return os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/")
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.2)
+            s.connect(("8.8.8.8", 80))
+            lan_ip = s.getsockname()[0]
+            if lan_ip and not lan_ip.startswith("127."):
+                return f"http://{lan_ip}:8501"
+    except OSError:
+        pass
+
+    return "http://127.0.0.1:8501"
 
 
 def _render_share_and_members_panel(
@@ -126,14 +138,17 @@ def _render_share_and_members_panel(
                             st.error(str(exc))
 
         with col_share:
+            invite_url = f"{_resolve_share_base_url()}/?invite={share_info['share_code']}"
+            share_text = f"{share_info['share_summary_text']}\n招待URL: {invite_url}"
+
             st.markdown("#### 招待コード・共有")
-            st.caption("他の人に下の参加コードまたは招待パラメータを共有すると、この旅行に参加できます。")
+            st.caption("他の人に下の参加コードまたは招待URLを共有すると、この旅行に参加できます。")
             st.markdown("**参加コード**")
             st.code(share_info["share_code"], language=None)
-            st.markdown("**招待URLパラメータ（末尾に付けて共有）**")
-            st.code(f"?invite={share_info['share_code']}", language=None)
+            st.markdown("**招待URL（そのまま開いて共有）**")
+            st.code(invite_url, language=None)
             st.markdown("**LINE等への共有テキスト**")
-            st.code(share_info["share_summary_text"], language=None)
+            st.code(share_text, language=None)
 
         st.divider()
         default_author = (
