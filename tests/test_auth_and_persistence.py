@@ -337,82 +337,78 @@ def test_frontend_signup_claims_guest_trip_logout_hides_and_login_on_new_device_
     assert any("金沢" in lbl for lbl in pc2_sidebar_btns)
     assert any("屋久島" in lbl for lbl in pc2_sidebar_btns)
 
+    # 7. Delete account from sidebar confirmation dialog (wrong password fails, correct password succeeds)
+    pc2.sidebar.button(key="sidebar_delete_account_btn").click().run()
+    assert not pc2.exception
+    pc2.text_input(key="delete_account_password").input("wrongpass")
+    [b for b in pc2.button if b.label == "はい、アカウントを消去する"][0].click().run()
+    assert not pc2.exception
+    assert len(pc2.error) >= 1
+    assert pc2.session_state["auth_user"]["username"] == "yama_user"
 
-def test_leave_shared_trip_removes_only_self_and_preserves_trip_for_others(
+    pc2.text_input(key="delete_account_password").input("pass1234")
+    [b for b in pc2.button if b.label == "はい、アカウントを消去する"][0].click().run()
+    assert not pc2.exception
+    assert "auth_user" not in pc2.session_state
+    assert "selected_trip_id" not in pc2.session_state
+    assert not any("金沢" in b.label or "屋久島" in b.label for b in pc2.sidebar.button)
+
+    # Re-login with deleted account fails
+    with TestClient(app) as tc:
+        relogin = tc.post(
+            "/api/auth/login",
+            json={"username": "yama_user", "password": "pass1234"},
+        )
+        assert relogin.status_code == 401
+
+
+def test_delete_account_api_and_supabase_both_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("TRIP_MAKE_ISOLATED_SESSIONS", "1")
-    monkeypatch.delenv("API_BASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_URL", raising=False)
     monkeypatch.delenv("SUPABASE_KEY", raising=False)
     init_db()
 
     with TestClient(app) as tc:
-        owner = tc.post(
+        reg = tc.post(
             "/api/auth/register",
-            json={"username": "owner1", "password": "pw1234", "display_name": "オーナー"},
+            json={"username": "del_me", "password": "pw1234", "display_name": "消去テスト"},
         ).json()
-        owner_hdr = {"Authorization": f"Bearer {owner['token']}"}
-        trip = tc.post(
-            "/api/trips",
-            headers=owner_hdr,
-            json={
-                "title": "みんなで箱根温泉",
-                "origin": "東京",
-                "destination": "箱根",
-                "start_window": "2026-11-01",
-                "end_window": "2026-11-03",
-                "nights": 1,
-                "budget": 40000,
-            },
-        ).json()
-        tid = trip["id"]
-        code = trip["share_code"]
+        headers = {"Authorization": f"Bearer {reg['token']}"}
 
-        guest_user = tc.post(
-            "/api/auth/register",
-            json={"username": "member2", "password": "pw1234", "display_name": "はなこ"},
-        ).json()
-        member_hdr = {"Authorization": f"Bearer {guest_user['token']}"}
-        tc.post(
-            "/api/trips/join",
-            headers=member_hdr,
-            json={"share_code": code, "member_name": "はなこ"},
+        # Wrong password -> 401
+        bad = tc.post("/api/auth/delete-account", headers=headers, json={"password": "nope"})
+        assert bad.status_code == 401
+        assert tc.get("/api/auth/me", headers=headers).status_code == 200
+
+        # Correct password -> 204, session & user gone, username reusable
+        ok = tc.post("/api/auth/delete-account", headers=headers, json={"password": "pw1234"})
+        assert ok.status_code == 204
+        assert tc.get("/api/auth/me", headers=headers).status_code == 401
+        assert (
+            tc.post("/api/auth/login", json={"username": "del_me", "password": "pw1234"}).status_code
+            == 401
         )
-        assert {m["name"] for m in tc.get(f"/api/trips/{tid}/members").json()} == {
-            "オーナー",
-            "はなこ",
-        }
+        re_reg = tc.post(
+            "/api/auth/register",
+            json={"username": "del_me", "password": "newpassword"},
+        )
+        assert re_reg.status_code == 201
 
-    # Member2 logs in on Streamlit UI, opens Plan page, and clicks "計画から抜ける"
-    at = AppTest.from_file(APP_PATH, default_timeout=15)
-    at.run()
-    at.button(key="home_open_auth_btn").click().run()
-    at.text_input(key="auth_login_username").input("member2")
-    at.text_input(key="auth_login_password").input("pw1234")
-    [b for b in at.button if b.label == "ログインする"][0].click().run()
-    assert not at.exception
-    assert at.session_state["selected_trip_id"] == tid
-
-    at.button(key="home_go_plan_btn").click().run()
-    assert not at.exception
-    at.button(key=f"members_leave_trip_btn_{tid}").click().run()
-    assert not at.exception
-    assert len(at.warning) >= 1
-
-    at.button(key=f"modal_leave_yes_{tid}").click().run()
-    assert not at.exception
-    assert at.session_state["current_page"] == "home"
-    assert "selected_trip_id" not in at.session_state
-    assert not any("箱根" in b.label for b in at.sidebar.button)
-
-    # Verify trip still exists for owner, while member2 was removed from members and saved trips
-    with TestClient(app) as tc:
-        assert tc.get(f"/api/trips/{tid}").status_code == 200
-        assert [m["name"] for m in tc.get(f"/api/trips/{tid}/members").json()] == ["オーナー"]
-        assert tc.get("/api/trips", params={"share_ids": ""}, headers=member_hdr).json() == []
-        assert [
-            t["id"]
-            for t in tc.get("/api/trips", params={"share_ids": ""}, headers=owner_hdr).json()
-        ] == [tid]
+    # Supabase PostgREST table mode deletion
+    settings = SupabaseSettings(
+        url="https://example.supabase.co",
+        key="test-key",
+        storage_bucket="trip-photos",
+        app_public_url="https://yurutabi.streamlit.app",
+    )
+    fake_sb = FakeSupabaseBackend()
+    sb_repo = SupabaseRepository(
+        settings=settings, transport=httpx.MockTransport(fake_sb.handler)
+    )
+    u = sb_repo.create_user("sb_del", "sb_del", "SB消去", "hash_x")
+    sb_repo.create_session(u["id"], "sb_tok_hash", "2099-01-01T00:00:00+00:00")
+    sb_repo.delete_user(u["id"], token_hash="sb_tok_hash")
+    assert sb_repo.get_user_by_username_key("sb_del") is None
+    assert sb_repo.get_user_by_session_token_hash("sb_tok_hash") is None

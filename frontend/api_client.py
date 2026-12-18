@@ -392,6 +392,18 @@ class ApiClient:
         self.invalidate_tags("trips")
         return res
 
+    def delete_account(self, password: str) -> None:
+        hdrs = self._with_auth_headers()
+        kwargs: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        self._request(
+            "POST",
+            "/api/auth/delete-account",
+            json={"password": password},
+            **kwargs,
+        )
+        self.set_auth_token(None)
+        self.invalidate_all(keep_static=True)
+
     # --- Trips ---
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         scope = self._auth_scope_key()

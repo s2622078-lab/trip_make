@@ -489,6 +489,10 @@ class AuthClaimTripsRequest(BaseModel):
     share_codes: list[str] = Field(default_factory=list)
 
 
+class AuthDeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
 class AuthSessionResponse(BaseModel):
     token: str
     user: AuthUserResponse
