@@ -335,6 +335,9 @@ def test_photo_exif_auto_region_collage_and_manual_regions(client: TestClient) -
     with Image.open(BytesIO(grid_resp.content)) as out_img:
         assert out_img.size[0] == 1200
         assert out_img.size[1] > 0
+        # thick border_size = 32px; photo corner at (32, 32) is sharp (no rounded black mask)
+        assert out_img.getpixel((31, 31)) == (0, 0, 0)
+        assert out_img.getpixel((32, 32)) != (0, 0, 0)
 
     # Newspaper template renders cleanly across 2..5 photos even with blank/fallback texts
     for count in (2, 3, 4, 5):

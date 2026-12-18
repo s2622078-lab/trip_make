@@ -39,6 +39,9 @@ class FakeSupabaseBackend:
             "visited_regions": [],
             "trip_members": [],
             "trip_comments": [],
+            "app_users": [],
+            "app_sessions": [],
+            "user_trips": [],
         }
         self.counters: dict[str, int] = {k: 1 for k in self.tables}
         self.storage: dict[str, bytes] = {}

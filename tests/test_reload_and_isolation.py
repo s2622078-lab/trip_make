@@ -125,7 +125,7 @@ def test_cookie_manager_with_expires_at_restores_login_and_last_trip_on_tab_reop
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from datetime import datetime
-    import extra_streamlit_components as stx
+    import frontend.app as frontend_app
 
     monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("TRIP_MAKE_ISOLATED_SESSIONS", "1")
@@ -172,7 +172,13 @@ def test_cookie_manager_with_expires_at_restores_login_and_last_trip_on_tab_reop
             cookie_jar[cookie] = str(val)
             recorded_expirations[cookie] = expires_at
 
-    monkeypatch.setattr(stx, "CookieManager", FakeCookieManager)
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "extra_streamlit_components",
+        SimpleNamespace(CookieManager=FakeCookieManager),
+    )
 
     # 1. Join via share code as "はなこ" -> cookies saved with expires_at
     tab1 = AppTest.from_file(APP_PATH, default_timeout=15)
