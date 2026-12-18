@@ -137,6 +137,8 @@ def _record_mutation_revisions(method: str, path: str) -> None:
         revisions.bump("collages", trip_id)
     elif sub == "members":
         revisions.bump_many(("members", trip_id), ("share_info", trip_id))
+    elif sub == "leave":
+        revisions.bump_many(("trips", None), ("members", trip_id), ("share_info", trip_id))
     elif sub == "comments":
         revisions.bump("comments", trip_id)
     elif sub == "flight-search":

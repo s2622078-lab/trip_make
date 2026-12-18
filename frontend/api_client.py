@@ -728,6 +728,22 @@ class ApiClient:
             self.invalidate_tags("trips", "members", "share_info")
         return res
 
+    def leave_trip(self, trip_id: int, member_name: str = "") -> None:
+        hdrs = self._with_auth_headers()
+        extra_kw: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        self._request(
+            "POST",
+            f"/api/trips/{trip_id}/leave",
+            json={"member_name": member_name},
+            **extra_kw,
+        )
+        self.invalidate_tags(
+            "trips",
+            f"members:{trip_id}",
+            f"share_info:{trip_id}",
+            "visited_regions",
+        )
+
     def list_members(self, trip_id: int) -> list[dict[str, Any]]:
         return self._cached_get(
             f"members:{trip_id}",

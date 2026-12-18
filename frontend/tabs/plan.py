@@ -16,7 +16,7 @@ from backend.services.flight_search import (
     generate_flight_date_pairs,
 )
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.dialogs import open_delete_trip_dialog
+from frontend.tabs.dialogs import open_delete_trip_dialog, open_leave_trip_dialog
 from frontend.tabs.itinerary import render_itinerary_tab
 from frontend.tabs.schedule_bookings import booking_type_to_category
 
@@ -53,6 +53,7 @@ def _render_share_and_members_panel(
     client: ApiClient,
     trip: dict[str, Any],
     total_estimated: int,
+    on_left: Callable[[], None] | None = None,
 ) -> None:
     """Render member management, invite code/URL sharing, and group memo board."""
     trip_id = trip["id"]
@@ -136,6 +137,52 @@ def _render_share_and_members_panel(
                             st.rerun()
                         except ApiClientError as exc:
                             st.error(str(exc))
+
+            st.markdown(
+                f"""
+                <style>
+                  .st-key-members_leave_trip_btn_{trip_id} {{
+                    display: flex;
+                    justify-content: flex-end;
+                    margin-top: 12px;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button {{
+                    background: transparent !important;
+                    border: none !important;
+                    box-shadow: none !important;
+                    color: #94A3B8 !important;
+                    padding: 2px 4px !important;
+                    min-height: 22px !important;
+                    height: auto !important;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button p {{
+                    font-size: 0.72rem !important;
+                    font-weight: 400 !important;
+                    text-decoration: underline;
+                  }}
+                  .st-key-members_leave_trip_btn_{trip_id} button:hover {{
+                    color: #64748B !important;
+                    background: transparent !important;
+                  }}
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                "この計画から抜ける",
+                key=f"members_leave_trip_btn_{trip_id}",
+            ):
+                cur_m = (
+                    (st.session_state.get("auth_user") or {}).get("display_name")
+                    or st.session_state.get("current_member_name")
+                    or ""
+                )
+                open_leave_trip_dialog(
+                    client,
+                    trip,
+                    member_name=str(cur_m),
+                    on_left=on_left or st.rerun,
+                )
 
         with col_share:
             invite_url = f"{_resolve_share_base_url()}/?invite={share_info['share_code']}"
@@ -1344,9 +1391,6 @@ def render_plan_page(
 
     effective_trip = _build_member_trip(trip, active_member)
 
-    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
-
-    # Real-time compact budget meter
     try:
         summary = client.get_summary(trip_id)
     except ApiClientError as exc:
@@ -1357,6 +1401,16 @@ def render_plan_page(
     total_est = summary["total_estimated"]
     remaining = budget - total_est
 
+    _render_share_and_members_panel(
+        client,
+        effective_trip,
+        total_estimated=total_est,
+        on_left=lambda: on_navigate("home"),
+    )
+
+    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
+
+    # Real-time compact budget meter
     with st.container(border=True):
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("設定予算", f"¥{budget:,}")
@@ -1371,8 +1425,6 @@ def render_plan_page(
         if budget > 0:
             ratio = min(1.0, total_est / budget)
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
-
-    _render_share_and_members_panel(client, effective_trip, total_estimated=total_est)
 
     _render_recommendations_panel(client, effective_trip)
 
