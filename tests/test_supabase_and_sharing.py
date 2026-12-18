@@ -457,12 +457,15 @@ def test_inprocess_cloud_mode_multiuser_share_id_collaboration(
     assert not user_b.exception
     user_b.button(key="home_go_wishlist_btn").click().run()
     assert not user_b.exception
-    user_b.text_input(key=f"w_name_{shared_trip['id']}").input("近江町市場海鮮丼")
-    [b for b in user_b.button if "ウィッシュリストに追加" in b.label][0].click().run()
+    tid_s = shared_trip["id"]
+    user_b.text_area(key=f"wish_share_input_{tid_s}").input("近江町市場海鮮丼")
+    user_b.button(key=f"quick_parse_wish_btn_{tid_s}").click().run()
+    assert not user_b.exception
+    user_b.button(key=f"confirm_save_wish_btn_{tid_s}").click().run()
     assert not user_b.exception
 
     # Verify User B's edit is persisted in Supabase for all collaborators
     synced_wishes = direct_client.list_wish_items(shared_trip["id"])
     assert len(synced_wishes) == 1
-    assert synced_wishes[0]["name"] == "近江町市場海鮮丼"
+    assert "近江町市場" in synced_wishes[0]["name"]
     assert direct_client.list_wish_items(private_trip["id"]) == []
