@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import socket
 from datetime import date, datetime, timedelta
-import os
 from typing import Any, Callable
+from urllib.parse import quote_plus
 
 import streamlit as st
 
@@ -392,6 +392,25 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                 c3.caption("総予算未設定")
             st.caption(rec["disclaimer"])
 
+        st.divider()
+        _render_flight_search_section(client, trip)
+
+        sb = _get_search_box_params(trip, saved_flights if isinstance(saved_flights, dict) else None)
+        link_start_d, link_end_d = _resolve_plan_link_dates(
+            rec["recommended_start_date"],
+            sb["start_date"],
+            sb["end_date"],
+            sb["nights"],
+        )
+        autofilled_lodging_urls = _build_autofilled_lodging_urls(sb, link_start_d, link_end_d)
+
+        st.divider()
+        st.caption(
+            f"検索条件を参照してリンクを自動生成中: "
+            f"飛行機 `{sb['dep_code']}→{sb['arr_code']}` / "
+            f"その他 `{sb['transit_orig']}→{sb['transit_dest']}` / "
+            f"`{link_start_d.isoformat()} 〜 {link_end_d.isoformat()}`（{sb['nights']}泊・大人{sb['adults']}名）"
+        )
         col_tr, col_lo = st.columns(2, gap="medium")
 
         with col_tr:
@@ -428,6 +447,14 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                         )
             for idx, opt in enumerate(rec["transport_options"]):
                 badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
+                opt_url, opt_label = _build_autofilled_transport_url(
+                    opt["mode"],
+                    opt["search_url"],
+                    opt["search_label"],
+                    sb,
+                    link_start_d,
+                    link_end_d,
+                )
                 with st.container(border=True):
                     st.markdown(f"**{badge} | {opt['mode']}**")
                     st.markdown(
@@ -436,7 +463,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                     )
                     st.caption(opt["reason"])
                     b1, b2 = st.columns(2)
-                    b1.link_button(opt["search_label"], opt["search_url"], use_container_width=True)
+                    b1.link_button(opt_label, opt_url, use_container_width=True)
                     if b2.button(
                         "予約に仮登録",
                         key=f"rec_add_tr_{trip_id}_{idx}",
@@ -449,9 +476,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                     "type": opt["booking_type"],
                                     "title": opt["suggested_title"],
                                     "cost": opt["estimated_cost"],
-                                    "booking_url": opt["search_url"],
+                                    "booking_url": opt_url,
                                     "memo": opt["reason"],
-                                    "date": rec["recommended_start_date"],
+                                    "date": link_start_d.isoformat(),
                                     "day_number": 1,
                                 },
                             )
@@ -515,10 +542,10 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                     st.caption(opt["reason"])
                     b1, b2, b3 = st.columns([1, 1, 1.1])
                     b1.link_button(
-                        "楽天(安順)", opt["search_urls"]["rakuten_travel"], use_container_width=True
+                        "楽天(安順)", autofilled_lodging_urls["rakuten_travel"], use_container_width=True
                     )
                     b2.link_button(
-                        "Google", opt["search_urls"]["google_hotels"], use_container_width=True
+                        "Google", autofilled_lodging_urls["google_hotels"], use_container_width=True
                     )
                     if b3.button(
                         "予約に仮登録",
@@ -532,9 +559,9 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                     "type": "宿",
                                     "title": opt["suggested_title"],
                                     "cost": opt["total_cost"],
-                                    "booking_url": opt["search_urls"]["rakuten_travel"],
+                                    "booking_url": autofilled_lodging_urls["rakuten_travel"],
                                     "memo": opt["reason"],
-                                    "date": rec["recommended_start_date"],
+                                    "date": link_start_d.isoformat(),
                                     "day_number": 1,
                                 },
                             )
@@ -544,9 +571,6 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             st.rerun()
                         except ApiClientError as exc:
                             st.error(str(exc))
-
-        st.divider()
-        _render_flight_search_section(client, trip)
 
 
 _AIRPORT_HINTS: dict[str, str] = {
@@ -608,6 +632,171 @@ def _format_searched_at(raw: str | None) -> str:
         return raw
 
 
+def _coerce_date(val: Any, fallback: date) -> date:
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, str):
+        try:
+            return date.fromisoformat(val)
+        except ValueError:
+            pass
+    return fallback
+
+
+def _get_search_box_defaults(
+    trip: dict[str, Any], saved_results: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Compute default values for the conditional transport & hotel search box."""
+    saved_hotel = (
+        saved_results.get("hotel_search") if isinstance(saved_results, dict) else None
+    )
+    today = date.today()
+    raw_start = date.fromisoformat(trip["start_window"])
+    raw_end = date.fromisoformat(trip["end_window"])
+    def_start = max(today, raw_start)
+    def_nights = min(14, max(1, int(trip.get("nights") or 3)))
+    def_end = max(def_start + timedelta(days=def_nights), raw_end)
+
+    return {
+        "today": today,
+        "start_date": def_start,
+        "end_date": def_end,
+        "nights": def_nights,
+        "dep_code": (
+            saved_results.get("departure_id")
+            if isinstance(saved_results, dict) and saved_results.get("departure_id")
+            else _guess_airport_code(trip.get("origin", ""), "HND")
+        ),
+        "arr_code": (
+            saved_results.get("arrival_id")
+            if isinstance(saved_results, dict) and saved_results.get("arrival_id")
+            else _guess_airport_code(trip.get("destination", ""), "CTS")
+        ),
+        "adults": (
+            int(saved_results.get("adults"))
+            if isinstance(saved_results, dict) and saved_results.get("adults")
+            else 1
+        ),
+        "hotel_query": (
+            saved_hotel.get("query")
+            if isinstance(saved_hotel, dict) and saved_hotel.get("query")
+            else (trip.get("destination") or "東京")
+        ),
+        "transit_orig": (
+            saved_results.get("transit_origin")
+            if isinstance(saved_results, dict) and saved_results.get("transit_origin")
+            else (trip.get("origin") or "東京")
+        ),
+        "transit_dest": (
+            saved_results.get("transit_destination")
+            if isinstance(saved_results, dict) and saved_results.get("transit_destination")
+            else (trip.get("destination") or "京都")
+        ),
+    }
+
+
+def _get_search_box_params(
+    trip: dict[str, Any], saved_results: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Read current search-box widget values from session_state with safe defaults."""
+    trip_id = trip["id"]
+    defs = _get_search_box_defaults(trip, saved_results)
+    dep_raw = str(st.session_state.get(f"fs_dep_{trip_id}") or defs["dep_code"]).strip().upper()
+    arr_raw = str(st.session_state.get(f"fs_arr_{trip_id}") or defs["arr_code"]).strip().upper()
+    nights = max(1, int(st.session_state.get(f"fs_nights_{trip_id}") or defs["nights"]))
+    adults = max(1, int(st.session_state.get(f"fs_adults_{trip_id}") or defs["adults"]))
+    t_orig = str(st.session_state.get(f"ts_orig_{trip_id}") or defs["transit_orig"]).strip()
+    t_dest = str(st.session_state.get(f"ts_dest_{trip_id}") or defs["transit_dest"]).strip()
+    h_query = str(st.session_state.get(f"hs_query_{trip_id}") or defs["hotel_query"]).strip()
+    start_d = _coerce_date(st.session_state.get(f"fs_start_{trip_id}"), defs["start_date"])
+    end_d = _coerce_date(st.session_state.get(f"fs_end_{trip_id}"), defs["end_date"])
+    if end_d < start_d:
+        end_d = start_d + timedelta(days=nights)
+
+    return {
+        "dep_code": dep_raw or defs["dep_code"],
+        "arr_code": arr_raw or defs["arr_code"],
+        "nights": nights,
+        "adults": adults,
+        "transit_orig": t_orig or defs["transit_orig"],
+        "transit_dest": t_dest or defs["transit_dest"],
+        "hotel_query": h_query or t_dest or defs["hotel_query"],
+        "start_date": start_d,
+        "end_date": end_d,
+    }
+
+
+def _resolve_plan_link_dates(
+    rec_start_iso: str,
+    search_start: date,
+    search_end: date,
+    nights: int,
+) -> tuple[date, date]:
+    """Resolve outbound/check-in and return/check-out dates within the search window."""
+    try:
+        rec_start = date.fromisoformat(rec_start_iso)
+    except ValueError:
+        rec_start = search_start
+    latest_start = max(search_start, search_end - timedelta(days=nights))
+    out_d = rec_start if search_start <= rec_start <= latest_start else search_start
+    return out_d, out_d + timedelta(days=nights)
+
+
+def _build_autofilled_transport_url(
+    mode: str,
+    fallback_url: str,
+    fallback_label: str,
+    params: dict[str, Any],
+    start_d: date,
+    end_d: date,
+) -> tuple[str, str]:
+    """Build an autofilled transport search URL referencing the search box inputs."""
+    orig = params["transit_orig"]
+    dest = params["transit_dest"]
+    yahoo_base = (
+        f"https://transit.yahoo.co.jp/search/result"
+        f"?from={quote_plus(orig)}&to={quote_plus(dest)}"
+        f"&y={start_d.year}&m={start_d.month:02d}&d={start_d.day:02d}"
+    )
+
+    if "LCC" in mode or "航空" in mode or "飛行機" in mode:
+        return (
+            build_google_flights_url(
+                params["dep_code"], params["arr_code"], start_d, end_d, params["adults"]
+            ),
+            fallback_label,
+        )
+    if "新幹線" in mode:
+        return f"{yahoo_base}&shin=1&ex=1&hb=0&lb=0", "Yahoo!乗換案内で新幹線検索"
+    if "バス" in mode:
+        return f"{yahoo_base}&shin=0&ex=0&hb=1&lb=1", "Yahoo!乗換案内でバス検索"
+    if "フェリー" in mode:
+        return fallback_url, fallback_label
+    return yahoo_base, fallback_label
+
+
+def _build_autofilled_lodging_urls(
+    params: dict[str, Any],
+    start_d: date,
+    end_d: date,
+) -> dict[str, str]:
+    """Build autofilled lodging search URLs referencing the search box inputs."""
+    hotel_q = params["hotel_query"] or params["transit_dest"]
+    adults = params["adults"]
+    return {
+        "rakuten_travel": (
+            "https://kw.travel.rakuten.co.jp/keyword/Search.do"
+            f"?f_query={quote_plus(hotel_q)}"
+            f"&f_nen1={start_d.year}&f_tuki1={start_d.month}&f_hi1={start_d.day}"
+            f"&f_nen2={end_d.year}&f_tuki2={end_d.month}&f_hi2={end_d.day}"
+            f"&f_otona_su={adults}&f_heya_su=1&f_sort=price_asc"
+        ),
+        "google_hotels": build_google_hotels_url(hotel_q, start_d, end_d, adults),
+    }
+
+
 def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
     """Render SerpApi Google Flights & Hotels conditional search inside 最安値の移動方法・宿 自動提案."""
     trip_id = trip["id"]
@@ -627,43 +816,19 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
 
     st.markdown("#### 移動方法・宿 条件付き最安検索（飛行機 / 新幹線 / 電車 / 路線バス ＋ 宿）")
     if True:
-        today = date.today()
-        raw_start = date.fromisoformat(trip["start_window"])
-        raw_end = date.fromisoformat(trip["end_window"])
-        def_start = max(today, raw_start)
-        def_nights = min(14, max(1, int(trip.get("nights") or 3)))
-        def_end = max(def_start + timedelta(days=def_nights), raw_end)
-
-        def_dep = (
-            saved_results.get("departure_id")
-            if isinstance(saved_results, dict) and saved_results.get("departure_id")
-            else _guess_airport_code(trip.get("origin", ""), "HND")
+        defs = _get_search_box_defaults(
+            trip, saved_results if isinstance(saved_results, dict) else None
         )
-        def_arr = (
-            saved_results.get("arrival_id")
-            if isinstance(saved_results, dict) and saved_results.get("arrival_id")
-            else _guess_airport_code(trip.get("destination", ""), "CTS")
-        )
-        def_adults = (
-            int(saved_results.get("adults"))
-            if isinstance(saved_results, dict) and saved_results.get("adults")
-            else 1
-        )
-        def_hotel_q = (
-            saved_hotel_search.get("query")
-            if isinstance(saved_hotel_search, dict) and saved_hotel_search.get("query")
-            else (trip.get("destination") or "東京")
-        )
-        def_transit_orig = (
-            saved_results.get("transit_origin")
-            if isinstance(saved_results, dict) and saved_results.get("transit_origin")
-            else (trip.get("origin") or "東京")
-        )
-        def_transit_dest = (
-            saved_results.get("transit_destination")
-            if isinstance(saved_results, dict) and saved_results.get("transit_destination")
-            else (trip.get("destination") or "京都")
-        )
+        today = defs["today"]
+        def_start = defs["start_date"]
+        def_nights = defs["nights"]
+        def_end = defs["end_date"]
+        def_dep = defs["dep_code"]
+        def_arr = defs["arr_code"]
+        def_adults = defs["adults"]
+        def_hotel_q = defs["hotel_query"]
+        def_transit_orig = defs["transit_orig"]
+        def_transit_dest = defs["transit_dest"]
 
         st.markdown("**1. 検索対象 & 移動手段（即時切替）**")
         tg1, tg2 = st.columns(2)
