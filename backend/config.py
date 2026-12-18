@@ -86,4 +86,14 @@ def get_serpapi_key() -> str:
 
 def get_mapbox_key() -> str:
     """Return Mapbox API token from environment variables or Streamlit secrets."""
-    return _read_setting("MAPBOX_API_KEY")
+    raw = (
+        _read_setting("MAPBOX_API_KEY")
+        or _read_setting("MAPBOX_TOKEN")
+        or _read_setting("MAPBOX_ACCESS_TOKEN")
+    )
+    return raw.strip().strip('"').strip("'")
+
+
+def get_google_maps_key() -> str:
+    """Return Google Maps API key from environment variables or Streamlit secrets."""
+    return _read_setting("GOOGLE_MAPS_API_KEY").strip().strip('"').strip("'")
