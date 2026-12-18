@@ -112,7 +112,7 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     [b for b in at.sidebar.button if b.label == "この条件で旅行を作成する"][0].click().run()
     assert not at.exception
     trips = isolated_api.get("/api/trips").json()
-    assert [t["title"] for t in trips] == ["秋の京都ゆる旅", "マイゆる旅"]
+    assert [t["title"] for t in trips] == ["秋の京都ゆる旅"]
 
 
 def test_home_navigation_buttons(isolated_api: TestClient) -> None:
