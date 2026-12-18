@@ -35,6 +35,17 @@ def _get_pooled_supabase_client(settings: SupabaseSettings) -> httpx.Client:
         return client
 
 
+def _reset_pooled_supabase_client(settings: SupabaseSettings) -> None:
+    key = (settings.url, settings.key)
+    with _SUPABASE_CLIENT_LOCK:
+        old = _SUPABASE_POOLED_CLIENTS.pop(key, None)
+    if old is not None and not old.is_closed:
+        try:
+            old.close()
+        except Exception:
+            pass
+
+
 class StorageRepositoryError(RuntimeError):
     """Raised when an upstream storage operation (e.g. Supabase REST/Storage) fails."""
 
@@ -880,7 +891,12 @@ class SupabaseRepository:
             with httpx.Client(timeout=timeout, transport=self.transport) as client:
                 return client.request(method, url, **kwargs)
         client = _get_pooled_supabase_client(self.settings)
-        return client.request(method, url, timeout=timeout, **kwargs)
+        try:
+            return client.request(method, url, timeout=timeout, **kwargs)
+        except httpx.RequestError:
+            _reset_pooled_supabase_client(self.settings)
+            fresh = _get_pooled_supabase_client(self.settings)
+            return fresh.request(method, url, timeout=timeout, **kwargs)
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
@@ -915,7 +931,7 @@ class SupabaseRepository:
             )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
-                f"Supabaseへの通信に失敗しました: {exc}"
+                f"Supabase ({self.settings.url}) への通信に失敗しました: {exc}"
             ) from exc
 
         if resp.status_code >= 400:
