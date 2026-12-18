@@ -17,6 +17,7 @@ from PIL import Image, ImageOps
 from frontend.api_client import ApiClient, ApiClientError
 from frontend.japan_map import render_japan_map_html
 from frontend.tabs.dialogs import open_delete_trip_dialog
+from frontend.tabs.plan import _resolve_share_base_url
 from frontend.tabs.summary import format_trip_archive_label, format_trip_short_date
 
 _COVER_PALETTES: list[tuple[str, str, str]] = [
@@ -859,6 +860,31 @@ def render_home_page(
 
         if st.session_state.get("home_show_trip_edit", False):
             _render_trip_edit_panel(client, trip)
+
+        components.html(
+            """
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;
+                        background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;
+                        padding:8px 14px;font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;">
+              <div style="min-width:0;flex:1;">
+                <span style="font-size:13px;font-weight:700;color:#92400E;">記録をなくさないために、このURLをコピーして保存しよう</span>
+                <span style="font-size:12px;color:#78350F;margin-left:8px;">URLを控えておかないと、あとから旅行の記録に戻れなくなります。</span>
+              </div>
+              <button id="copy-btn" onclick="navigator.clipboard.writeText(window.parent.location.href).then(() => {
+                const b = document.getElementById('copy-btn');
+                b.textContent = 'コピーしました！';
+                b.style.background = '#15803D';
+                setTimeout(() => { b.textContent = 'URLをワンタッチコピー'; b.style.background = '#B45309'; }, 2000);
+              })"
+              style="flex-shrink:0;background:#B45309;color:#FFFFFF;border:none;border-radius:8px;
+                     padding:7px 14px;font-size:12.5px;font-weight:600;cursor:pointer;">
+                URLをワンタッチコピー
+              </button>
+            </div>
+            """,
+            height=54,
+            scrolling=False,
+        )
 
     _inject_home_styles()
 
