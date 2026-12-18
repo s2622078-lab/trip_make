@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -12,8 +12,8 @@ WishCategory = Literal["場所", "食", "体験", "宿"]
 BudgetTier = Literal["無料", "安い", "高め"]
 BookingType = Literal["飛行機", "新幹線", "宿", "食事", "その他"]
 RegionSource = Literal["exif", "manual"]
-CollageTemplate = Literal["grid", "polaroid", "magazine"]
-CollageTheme = Literal["light", "cream", "dark"]
+CollageTemplate = Literal["poster", "gradient", "newspaper", "black_grid"]
+CollageBorderSize = Literal["thin", "medium", "thick"]
 TripStatus = Literal["計画中", "旅行中", "完了済み"]
 MemberRole = Literal["幹事", "メンバー"]
 
@@ -59,8 +59,11 @@ class TripUpdate(BaseModel):
     confirmed_start_date: Optional[dt.date] = None
     budget: Optional[int] = Field(default=None, ge=0)
     status: Optional[TripStatus] = None
+    header_photo_id: Optional[int] = Field(default=None, ge=1)
+    estimated_flight_price: Optional[int] = Field(default=None, ge=0)
     clear_must_include_date: bool = False
     clear_confirmed_start_date: bool = False
+    clear_header_photo: bool = False
 
 
 class TripResponse(BaseModel):
@@ -77,6 +80,11 @@ class TripResponse(BaseModel):
     confirmed_start_date: Optional[str]
     budget: int
     status: str = "計画中"
+    header_photo_id: Optional[int] = None
+    header_image_url: Optional[str] = None
+    estimated_flight_price: Optional[int] = None
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
     created_at: str
 
     @model_validator(mode="after")
@@ -249,10 +257,28 @@ class PhotoResponse(BaseModel):
 
 class CollageRequest(BaseModel):
     photo_ids: list[int] = Field(default_factory=list)
-    template: CollageTemplate = "grid"
-    theme: CollageTheme = "cream"
+    template: CollageTemplate = "poster"
+    date_text: str = Field(default="", max_length=60)
+    headline: str = Field(default="", max_length=120)
+    article_body: str = Field(default="", max_length=1200)
+    photo_captions: list[str] = Field(default_factory=list)
+    footer_memo: str = Field(default="", max_length=200)
+    border_size: CollageBorderSize = "medium"
+    theme: str = Field(default="", max_length=40)
     title: str = Field(default="", max_length=100)
     subtitle: str = Field(default="", max_length=150)
+
+
+class CollageResponse(BaseModel):
+    id: int
+    trip_id: int
+    title: str
+    subtitle: str
+    template: str
+    theme: str
+    file_path: str
+    image_url: str
+    created_at: str
 
 
 # --- Regions ---
@@ -372,6 +398,19 @@ class TripMemberResponse(BaseModel):
     role: str
     joined_at: str
 
+    origin: Optional[str] = None
+    budget: Optional[int] = None
+    estimated_flight_price: Optional[int] = None
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
+
+
+class TripMemberPlanUpdate(BaseModel):
+    origin: Optional[str] = Field(default=None, max_length=100)
+    budget: Optional[int] = Field(default=None, ge=0)
+    estimated_flight_price: Optional[int] = Field(default=None, ge=0)
+    flight_search_results: Optional[dict[str, Any]] = None
+    flight_searched_at: Optional[str] = None
 
 class TripJoinRequest(BaseModel):
     share_code: str = Field(min_length=1, max_length=32)
@@ -417,3 +456,113 @@ class SyncSummaryResponse(BaseModel):
     synced_photos: int
     synced_regions: int
     share_ids: list[str]
+
+
+# --- Flight Search (SerpApi) ---
+
+
+class FlightSearchRequest(BaseModel):
+    departure_id: str = Field(default="HND", min_length=3, max_length=3)
+    arrival_id: str = Field(default="CTS", min_length=3, max_length=3)
+    start_date: dt.date
+    end_date: dt.date
+    nights: int = Field(default=3, ge=1, le=14)
+    adults: int = Field(default=1, ge=1, le=9)
+    flexible_nights: bool = False
+    max_candidates: int = Field(default=5, ge=1, le=7)
+    force_refresh: bool = False
+    # Flight & multi-modal transit options
+    search_flights: bool = True
+    transit_origin: str = ""
+    transit_destination: str = ""
+    transport_modes: list[str] = Field(
+        default_factory=lambda: ["飛行機", "新幹線", "電車", "路線バス"]
+    )
+    transport_sort_by: Literal["cheapest", "fastest", "priority"] = "cheapest"
+    preferred_transport: Optional[str] = None
+    nonstop_only: bool = False
+    stops: Optional[int] = Field(default=None, ge=0, le=3)
+    carry_on_bags: bool = False
+    travel_class: int = Field(default=1, ge=1, le=4)
+    flight_max_price: Optional[int] = Field(default=None, ge=0)
+    # Hotel options
+    search_hotels: bool = True
+    hotel_query: str = ""
+    hotel_free_cancellation: bool = False
+    hotel_smoke_free: bool = False
+    hotel_amenities: list[int] = Field(default_factory=list)
+    hotel_max_price: Optional[int] = Field(default=None, ge=0)
+    hotel_min_rating: Optional[int] = Field(default=None, ge=7, le=9)
+    hotel_class: Optional[str] = None
+    hotel_sort_by: int = Field(default=3)
+
+
+class FlightCandidateResponse(BaseModel):
+    outbound_date: str
+    return_date: str
+    nights: int
+    lowest_price: int
+    price_level: Optional[str] = None
+    typical_price_range: Optional[list[int]] = None
+    airline: str = ""
+    google_flights_url: str
+
+
+class HotelCandidateResponse(BaseModel):
+    name: str
+    rate_per_night: Optional[int] = None
+    total_rate: Optional[int] = None
+    overall_rating: Optional[float] = None
+    reviews: Optional[int] = None
+    hotel_class: Optional[int] = None
+    free_cancellation: bool = False
+    amenities: list[str] = Field(default_factory=list)
+    link: str = ""
+
+
+class HotelSearchResponse(BaseModel):
+    query: str
+    check_in_date: str
+    check_out_date: str
+    adults: int
+    properties: list[HotelCandidateResponse] = Field(default_factory=list)
+    cheapest: Optional[HotelCandidateResponse] = None
+    searched_at: str
+    fallback_url: str
+    error: Optional[str] = None
+
+
+class TransitRouteResponse(BaseModel):
+    priority_rank: int
+    mode: str
+    booking_type: str
+    route_summary: str
+    outbound_date: str
+    return_date: str
+    nights: int
+    duration_minutes: int
+    duration_label: str
+    estimated_cost: int
+    is_live_price: bool = False
+    url: str = ""
+    note: str = ""
+
+
+class FlightSearchResponse(BaseModel):
+    departure_id: str
+    arrival_id: str
+    transit_origin: str = ""
+    transit_destination: str = ""
+    adults: int
+    total_patterns: int
+    compared_patterns: int
+    candidates: list[FlightCandidateResponse]
+    cheapest: Optional[FlightCandidateResponse] = None
+    transit_routes: list[TransitRouteResponse] = Field(default_factory=list)
+    best_transit_route: Optional[TransitRouteResponse] = None
+    transport_sort_by: str = "cheapest"
+    preferred_transport: Optional[str] = None
+    hotel_search: Optional[HotelSearchResponse] = None
+    searched_at: str
+    fallback_url: str
+    error: Optional[str] = None

@@ -14,13 +14,21 @@ from backend.schemas import (
     DateCandidateUpsert,
     DatePatternResponse,
     DaySummary,
+    FlightSearchRequest,
+    FlightSearchResponse,
     TripCreate,
     TripRecommendationResponse,
     TripResponse,
     TripUpdate,
 )
 from backend.services.date_search import generate_date_patterns, merge_and_rank_patterns
+from backend.services.flight_search import (
+    build_google_flights_url,
+    search_flights_serpapi,
+    search_hotels_serpapi,
+)
 from backend.services.recommendations import build_trip_recommendations
+from backend.services.transit_search import build_transit_routes
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
 
@@ -131,6 +139,18 @@ def update_trip(trip_id: int, payload: TripUpdate):
     else:
         confirmed_start = existing["confirmed_start_date"]
 
+    if payload.clear_header_photo:
+        header_photo_id = None
+    elif payload.header_photo_id is not None:
+        ph = repo.get_photo(payload.header_photo_id)
+        if not ph or int(ph["trip_id"]) != trip_id:
+            raise HTTPException(
+                status_code=404, detail="指定された写真がこの旅行に見つかりません。"
+            )
+        header_photo_id = payload.header_photo_id
+    else:
+        header_photo_id = existing.get("header_photo_id")
+
     return repo.update_trip(
         trip_id,
         {
@@ -151,6 +171,12 @@ def update_trip(trip_id: int, payload: TripUpdate):
                 payload.status
                 if payload.status is not None
                 else existing.get("status", "計画中")
+            ),
+            "header_photo_id": header_photo_id,
+            "estimated_flight_price": (
+                payload.estimated_flight_price
+                if payload.estimated_flight_price is not None
+                else existing.get("estimated_flight_price")
             ),
         },
     )
@@ -287,3 +313,186 @@ def get_trip_recommendations(trip_id: int):
         wish_items=wish_items,
         bookings=bookings,
     )
+
+
+@router.post("/{trip_id}/flight-search", response_model=FlightSearchResponse)
+def run_trip_flight_search(trip_id: int, payload: FlightSearchRequest):
+    repo = get_repository()
+    trip = _get_trip_or_404(repo, trip_id)
+
+    from datetime import datetime, timezone
+
+    if not payload.search_flights and not payload.search_hotels:
+        raise HTTPException(
+            status_code=422,
+            detail="移動方法または宿の少なくとも一方を検索対象にしてください。",
+        )
+
+    existing_saved = trip.get("flight_search_results")
+    if not isinstance(existing_saved, dict):
+        existing_saved = {}
+
+    run_flight_api = payload.search_flights and ("飛行機" in payload.transport_modes)
+    now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
+
+    try:
+        if run_flight_api:
+            result = search_flights_serpapi(
+                departure_id=payload.departure_id,
+                arrival_id=payload.arrival_id,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+                nights=payload.nights,
+                adults=payload.adults,
+                flexible_nights=payload.flexible_nights,
+                max_candidates=payload.max_candidates,
+                nonstop_only=payload.nonstop_only,
+                stops=payload.stops,
+                carry_on_bags=payload.carry_on_bags,
+                travel_class=payload.travel_class,
+                max_price=payload.flight_max_price,
+                force_refresh=payload.force_refresh,
+            )
+        elif not payload.search_flights and existing_saved.get("candidates"):
+            # Preserve previously searched flight results when searching hotels only
+            result = dict(existing_saved)
+            result["error"] = None
+        else:
+            fallback_ret = min(
+                payload.end_date,
+                payload.start_date + timedelta(days=max(1, payload.nights)),
+            )
+            result = {
+                "departure_id": payload.departure_id.strip().upper(),
+                "arrival_id": payload.arrival_id.strip().upper(),
+                "adults": payload.adults,
+                "total_patterns": 0,
+                "compared_patterns": 0,
+                "candidates": [],
+                "cheapest": None,
+                "searched_at": now_iso if payload.search_flights else "",
+                "fallback_url": build_google_flights_url(
+                    payload.departure_id,
+                    payload.arrival_id,
+                    payload.start_date,
+                    fallback_ret,
+                    payload.adults,
+                ),
+                "error": None,
+            }
+
+        # Multi-modal transit route evaluation (飛行機 / 新幹線 / 電車 / 路線バス)
+        eff_transit_origin = (
+            payload.transit_origin.strip()
+            or (trip.get("origin") or "").strip()
+            or payload.departure_id.strip().upper()
+        )
+        eff_transit_dest = (
+            payload.transit_destination.strip()
+            or (trip.get("destination") or "").strip()
+            or payload.arrival_id.strip().upper()
+        )
+        result["transit_origin"] = eff_transit_origin
+        result["transit_destination"] = eff_transit_dest
+
+        if payload.search_flights:
+            ch_fl = result.get("cheapest")
+            out_d = (
+                date.fromisoformat(ch_fl["outbound_date"])
+                if ch_fl
+                else payload.start_date
+            )
+            ret_d = (
+                date.fromisoformat(ch_fl["return_date"])
+                if ch_fl
+                else min(
+                    payload.end_date,
+                    payload.start_date + timedelta(days=max(1, payload.nights)),
+                )
+            )
+            if ret_d <= out_d:
+                ret_d = out_d + timedelta(days=max(1, payload.nights))
+            transit_routes = build_transit_routes(
+                origin=eff_transit_origin,
+                destination=eff_transit_dest,
+                outbound_date=out_d,
+                return_date=ret_d,
+                nights=int(ch_fl["nights"]) if ch_fl else payload.nights,
+                adults=payload.adults,
+                selected_modes=payload.transport_modes,
+                flight_result=result if result.get("candidates") else None,
+                sort_by=payload.transport_sort_by,
+                preferred_mode=payload.preferred_transport,
+                max_price=payload.flight_max_price,
+            )
+            result["transit_routes"] = transit_routes
+            result["best_transit_route"] = transit_routes[0] if transit_routes else None
+            result["transport_sort_by"] = payload.transport_sort_by
+            result["preferred_transport"] = payload.preferred_transport
+        else:
+            result.setdefault("transit_routes", existing_saved.get("transit_routes") or [])
+            result.setdefault("best_transit_route", existing_saved.get("best_transit_route"))
+            result["transport_sort_by"] = existing_saved.get(
+                "transport_sort_by", payload.transport_sort_by
+            )
+            result["preferred_transport"] = existing_saved.get(
+                "preferred_transport", payload.preferred_transport
+            )
+
+        hotel_result = existing_saved.get("hotel_search") if not payload.search_hotels else None
+        if payload.search_hotels:
+            ch = result.get("cheapest") if payload.search_flights else None
+            if ch:
+                check_in = date.fromisoformat(ch["outbound_date"])
+                check_out = date.fromisoformat(ch["return_date"])
+            else:
+                check_in = payload.start_date
+                check_out = min(
+                    payload.end_date,
+                    payload.start_date + timedelta(days=max(1, payload.nights)),
+                )
+                if check_out <= check_in:
+                    check_out = check_in + timedelta(days=max(1, payload.nights))
+            hotel_q = payload.hotel_query.strip() or (trip.get("destination") or "").strip() or "東京"
+            hotel_result = search_hotels_serpapi(
+                query=hotel_q,
+                check_in_date=check_in,
+                check_out_date=check_out,
+                adults=payload.adults,
+                free_cancellation=payload.hotel_free_cancellation,
+                smoke_free=payload.hotel_smoke_free,
+                amenities=payload.hotel_amenities,
+                max_price=payload.hotel_max_price,
+                min_rating=payload.hotel_min_rating,
+                hotel_class=payload.hotel_class,
+                sort_by=payload.hotel_sort_by,
+                force_refresh=payload.force_refresh,
+            )
+            if not result["searched_at"]:
+                result["searched_at"] = hotel_result["searched_at"]
+        result["hotel_search"] = hotel_result
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    serpapi_flight_failed = (
+        run_flight_api and bool(result.get("error")) and not result.get("candidates")
+    )
+    if serpapi_flight_failed and existing_saved.get("candidates"):
+        result["candidates"] = existing_saved["candidates"]
+        result["cheapest"] = existing_saved.get("cheapest")
+
+    has_other_transit = any(
+        r.get("mode") != "飛行機" for r in (result.get("transit_routes") or [])
+    )
+    has_any = bool(
+        (payload.search_flights and (result.get("candidates") or has_other_transit))
+        or (payload.search_hotels and hotel_result and hotel_result.get("properties"))
+    )
+    if has_any and not (serpapi_flight_failed and not has_other_transit):
+        save_ts = (
+            (hotel_result or {}).get("searched_at")
+            if not payload.search_flights
+            else result.get("searched_at")
+        ) or result.get("searched_at") or now_iso
+        repo.save_flight_search(trip_id, result, save_ts)
+    return result

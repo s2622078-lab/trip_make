@@ -2,17 +2,37 @@
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
 from backend.config import SupabaseSettings, generate_share_code, get_supabase_settings
-from backend.db import db_session, get_uploads_dir, init_db
+from backend.db import db_session, get_db_path, get_uploads_dir, init_db
 
 SAFE_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+_SQLITE_INIT_LOCK = threading.Lock()
+_SQLITE_INITIALIZED_PATHS: set[str] = set()
+_SUPABASE_CLIENT_LOCK = threading.Lock()
+_SUPABASE_POOLED_CLIENTS: dict[tuple[str, str], httpx.Client] = {}
+
+
+def _get_pooled_supabase_client(settings: SupabaseSettings) -> httpx.Client:
+    key = (settings.url, settings.key)
+    with _SUPABASE_CLIENT_LOCK:
+        client = _SUPABASE_POOLED_CLIENTS.get(key)
+        if client is None or client.is_closed:
+            client = httpx.Client(
+                timeout=30.0,
+                limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            )
+            _SUPABASE_POOLED_CLIENTS[key] = client
+        return client
 
 
 class StorageRepositoryError(RuntimeError):
@@ -24,7 +44,25 @@ def _normalize_trip_row(row: dict[str, Any]) -> dict[str, Any]:
     code = (d.get("share_code") or d.get("share_id") or "").strip()
     d["share_code"] = code
     d["share_id"] = (d.get("share_id") or code).strip()
+    d.setdefault("header_photo_id", None)
+    d.setdefault("header_image_url", None)
+    d.setdefault("estimated_flight_price", None)
+    raw_flight = d.get("flight_search_results")
+    if isinstance(raw_flight, str):
+        try:
+            d["flight_search_results"] = json.loads(raw_flight)
+        except Exception:
+            d["flight_search_results"] = None
+    else:
+        d.setdefault("flight_search_results", raw_flight)
+    d.setdefault("flight_searched_at", None)
     return d
+
+
+def _header_image_url(trip_id: int, file_path: str | None) -> str | None:
+    if not file_path:
+        return None
+    return f"/api/uploads/{trip_id}/{Path(file_path).name}"
 
 
 def _sort_wish_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -67,9 +105,39 @@ class SqliteRepository:
     mode = "sqlite"
 
     def __init__(self) -> None:
-        init_db()
+        db_path = get_db_path()
+        key = str(db_path.resolve())
+        with _SQLITE_INIT_LOCK:
+            if key not in _SQLITE_INITIALIZED_PATHS or not db_path.is_file():
+                init_db()
+                _SQLITE_INITIALIZED_PATHS.add(key)
 
     # --- Trips ---
+    def _attach_headers(self, conn, trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        header_ids = sorted(
+            {int(t["header_photo_id"]) for t in trips if t.get("header_photo_id") is not None}
+        )
+        if not header_ids:
+            return trips
+        placeholders = ",".join("?" for _ in header_ids)
+        photo_rows = conn.execute(
+            f"SELECT id, trip_id, file_path FROM photos WHERE id IN ({placeholders})",
+            tuple(header_ids),
+        ).fetchall()
+        by_pair = {(int(r["id"]), int(r["trip_id"])): r["file_path"] for r in photo_rows}
+        for t in trips:
+            hid = t.get("header_photo_id")
+            if hid is None:
+                t["header_image_url"] = None
+                continue
+            fpath = by_pair.get((int(hid), int(t["id"])))
+            if fpath:
+                t["header_image_url"] = _header_image_url(int(t["id"]), fpath)
+            else:
+                t["header_photo_id"] = None
+                t["header_image_url"] = None
+        return trips
+
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         with db_session() as conn:
             if share_ids is not None:
@@ -90,12 +158,14 @@ class SqliteRepository:
                 rows = conn.execute(
                     "SELECT * FROM trips ORDER BY created_at DESC, id DESC"
                 ).fetchall()
-            return [_normalize_trip_row(dict(r)) for r in rows]
+            return self._attach_headers(conn, [_normalize_trip_row(dict(r)) for r in rows])
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         with db_session() as conn:
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return _normalize_trip_row(dict(row)) if row else None
+            if not row:
+                return None
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
@@ -112,7 +182,9 @@ class SqliteRepository:
                 """,
                 (upper, upper),
             ).fetchone()
-            return _normalize_trip_row(dict(row)) if row else None
+            if not row:
+                return None
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def ensure_share_code(self, trip_id: int) -> str:
         with db_session() as conn:
@@ -185,11 +257,24 @@ class SqliteRepository:
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
         with db_session() as conn:
+            cur_row = conn.execute(
+                "SELECT header_photo_id, estimated_flight_price FROM trips WHERE id = ?",
+                (trip_id,),
+            ).fetchone()
+            if "header_photo_id" in data:
+                header_photo_id = data["header_photo_id"]
+            else:
+                header_photo_id = cur_row["header_photo_id"] if cur_row else None
+            if "estimated_flight_price" in data:
+                est_flight = data["estimated_flight_price"]
+            else:
+                est_flight = cur_row["estimated_flight_price"] if cur_row else None
             conn.execute(
                 """
                 UPDATE trips
                 SET title = ?, origin = ?, destination = ?, start_window = ?, end_window = ?,
-                    nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?
+                    nights = ?, must_include_date = ?, confirmed_start_date = ?, budget = ?, status = ?,
+                    header_photo_id = ?, estimated_flight_price = ?
                 WHERE id = ?
                 """,
                 (
@@ -203,21 +288,40 @@ class SqliteRepository:
                     data.get("confirmed_start_date"),
                     data["budget"],
                     data["status"],
+                    header_photo_id,
+                    est_flight,
                     trip_id,
                 ),
             )
             row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
-            return _normalize_trip_row(dict(row))
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
+
+    def save_flight_search(
+        self,
+        trip_id: int,
+        results: dict[str, Any],
+        searched_at: str,
+    ) -> dict[str, Any]:
+        with db_session() as conn:
+            conn.execute(
+                "UPDATE trips SET flight_search_results = ?, flight_searched_at = ? WHERE id = ?",
+                (json.dumps(results, ensure_ascii=False), searched_at, trip_id),
+            )
+            row = conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,)).fetchone()
+            return self._attach_headers(conn, [_normalize_trip_row(dict(row))])[0]
 
     def delete_trip(self, trip_id: int) -> None:
         with db_session() as conn:
             photo_rows = conn.execute(
                 "SELECT file_path FROM photos WHERE trip_id = ?", (trip_id,)
             ).fetchall()
+            collage_rows = conn.execute(
+                "SELECT file_path FROM collages WHERE trip_id = ?", (trip_id,)
+            ).fetchall()
             conn.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
 
         uploads_dir = get_uploads_dir()
-        for pr in photo_rows:
+        for pr in list(photo_rows) + list(collage_rows):
             fp = uploads_dir / pr["file_path"]
             if fp.exists() and fp.is_file():
                 fp.unlink()
@@ -481,7 +585,68 @@ class SqliteRepository:
             if not row:
                 return
             file_path = get_uploads_dir() / row["file_path"]
+            conn.execute(
+                "UPDATE trips SET header_photo_id = NULL WHERE header_photo_id = ?",
+                (photo_id,),
+            )
             conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        if file_path.exists() and file_path.is_file():
+            file_path.unlink()
+
+    # --- Saved Collages ---
+    def list_collages(self, trip_id: int) -> list[dict[str, Any]]:
+        with db_session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collages WHERE trip_id = ? ORDER BY id DESC",
+                (trip_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_collage(self, collage_id: int) -> dict[str, Any] | None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (collage_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_collage(
+        self,
+        trip_id: int,
+        title: str,
+        subtitle: str,
+        template: str,
+        theme: str,
+        raw_bytes: bytes,
+    ) -> dict[str, Any]:
+        trip_dir = get_uploads_dir() / str(trip_id)
+        trip_dir.mkdir(parents=True, exist_ok=True)
+        unique_name = f"collage_{uuid.uuid4().hex}.png"
+        dest_path = trip_dir / unique_name
+        dest_path.write_bytes(raw_bytes)
+        rel_path = f"{trip_id}/{unique_name}"
+
+        with db_session() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO collages (trip_id, title, subtitle, template, theme, file_path)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (trip_id, title, subtitle, template, theme, rel_path),
+            )
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            return dict(row)
+
+    def delete_collage(self, collage_id: int) -> None:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT * FROM collages WHERE id = ?", (collage_id,)
+            ).fetchone()
+            if not row:
+                return
+            file_path = get_uploads_dir() / row["file_path"]
+            conn.execute("DELETE FROM collages WHERE id = ?", (collage_id,))
         if file_path.exists() and file_path.is_file():
             file_path.unlink()
 
@@ -622,6 +787,36 @@ class SqliteRepository:
             ).fetchone()
             return dict(row)
 
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        fields: list[str] = []
+        values: list[Any] = []
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                val = data[col]
+                if col == "flight_search_results" and isinstance(val, (dict, list)):
+                    val = json.dumps(val, ensure_ascii=False)
+                fields.append(f"{col} = ?")
+                values.append(val)
+        with db_session() as conn:
+            if fields:
+                values.append(member_id)
+                conn.execute(
+                    f"UPDATE trip_members SET {', '.join(fields)} WHERE id = ?",
+                    tuple(values),
+                )
+            row = conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (member_id,)
+            ).fetchone()
+            return dict(row)
+
     def delete_member(self, member_id: int) -> None:
         with db_session() as conn:
             conn.execute("DELETE FROM trip_members WHERE id = ?", (member_id,))
@@ -673,6 +868,20 @@ class SupabaseRepository:
         self.settings = settings
         self.transport = transport
 
+    def _http_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        timeout: float = 20.0,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        if self.transport is not None:
+            with httpx.Client(timeout=timeout, transport=self.transport) as client:
+                return client.request(method, url, **kwargs)
+        client = _get_pooled_supabase_client(self.settings)
+        return client.request(method, url, timeout=timeout, **kwargs)
+
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
             "apikey": self.settings.key,
@@ -696,14 +905,14 @@ class SupabaseRepository:
             extra["Prefer"] = prefer
         url = f"{self.settings.url}/rest/v1/{table}"
         try:
-            with httpx.Client(timeout=20.0, transport=self.transport) as client:
-                resp = client.request(
-                    method,
-                    url,
-                    params=params,
-                    json=json_body,
-                    headers=self._headers(extra),
-                )
+            resp = self._http_request(
+                method,
+                url,
+                timeout=20.0,
+                params=params,
+                json=json_body,
+                headers=self._headers(extra),
+            )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
                 f"Supabaseへの通信に失敗しました: {exc}"
@@ -718,6 +927,32 @@ class SupabaseRepository:
         return resp.json()
 
     # --- Trips ---
+    def _attach_headers(self, trips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        header_ids = sorted(
+            {int(t["header_photo_id"]) for t in trips if t.get("header_photo_id") is not None}
+        )
+        if not header_ids:
+            return trips
+        joined = ",".join(str(i) for i in header_ids)
+        photo_rows = (
+            self._rest("GET", "photos", params={"id": f"in.({joined})"}) or []
+        )
+        by_pair = {
+            (int(r["id"]), int(r["trip_id"])): r.get("file_path") for r in photo_rows
+        }
+        for t in trips:
+            hid = t.get("header_photo_id")
+            if hid is None:
+                t["header_image_url"] = None
+                continue
+            fpath = by_pair.get((int(hid), int(t["id"])))
+            if fpath:
+                t["header_image_url"] = _header_image_url(int(t["id"]), fpath)
+            else:
+                t["header_photo_id"] = None
+                t["header_image_url"] = None
+        return trips
+
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
         params: dict[str, str] = {"order": "created_at.desc,id.desc"}
         if share_ids is not None:
@@ -731,11 +966,13 @@ class SupabaseRepository:
             quoted = ",".join(f'"{s}"' for s in clean)
             params["share_code"] = f"in.({quoted})"
         rows = self._rest("GET", "trips", params=params) or []
-        return [_normalize_trip_row(r) for r in rows]
+        return self._attach_headers([_normalize_trip_row(r) for r in rows])
 
     def get_trip(self, trip_id: int) -> dict[str, Any] | None:
         rows = self._rest("GET", "trips", params={"id": f"eq.{trip_id}", "limit": "1"})
-        return _normalize_trip_row(rows[0]) if rows else None
+        if not rows:
+            return None
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any] | None:
         clean = share_id.strip()
@@ -749,7 +986,9 @@ class SupabaseRepository:
             rows = self._rest(
                 "GET", "trips", params={"share_id": f"eq.{clean}", "limit": "1"}
             )
-        return _normalize_trip_row(rows[0]) if rows else None
+        if not rows:
+            return None
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def ensure_share_code(self, trip_id: int) -> str:
         trip = self.get_trip(trip_id)
@@ -796,7 +1035,7 @@ class SupabaseRepository:
         return created
 
     def update_trip(self, trip_id: int, data: dict[str, Any]) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "title": data["title"],
             "origin": data["origin"],
             "destination": data["destination"],
@@ -808,6 +1047,10 @@ class SupabaseRepository:
             "budget": data["budget"],
             "status": data["status"],
         }
+        if "header_photo_id" in data:
+            payload["header_photo_id"] = data["header_photo_id"]
+        if "estimated_flight_price" in data:
+            payload["estimated_flight_price"] = data["estimated_flight_price"]
         rows = self._rest(
             "PATCH",
             "trips",
@@ -815,12 +1058,32 @@ class SupabaseRepository:
             json_body=payload,
             prefer="return=representation",
         )
-        return _normalize_trip_row(rows[0])
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
+
+    def save_flight_search(
+        self,
+        trip_id: int,
+        results: dict[str, Any],
+        searched_at: str,
+    ) -> dict[str, Any]:
+        rows = self._rest(
+            "PATCH",
+            "trips",
+            params={"id": f"eq.{trip_id}"},
+            json_body={
+                "flight_search_results": results,
+                "flight_searched_at": searched_at,
+            },
+            prefer="return=representation",
+        )
+        return self._attach_headers([_normalize_trip_row(rows[0])])[0]
 
     def delete_trip(self, trip_id: int) -> None:
         photos = self.list_photos(trip_id)
         for ph in photos:
             self._delete_storage_object(ph["file_path"])
+        for col in self.list_collages(trip_id):
+            self._delete_storage_object(col["file_path"])
         self._rest("DELETE", "trips", params={"id": f"eq.{trip_id}"})
 
     # --- Date Candidates ---
@@ -968,8 +1231,9 @@ class SupabaseRepository:
             }
         )
         try:
-            with httpx.Client(timeout=30.0, transport=self.transport) as client:
-                resp = client.post(url, content=raw_bytes, headers=headers)
+            resp = self._http_request(
+                "POST", url, timeout=30.0, content=raw_bytes, headers=headers
+            )
         except httpx.RequestError as exc:
             raise StorageRepositoryError(
                 f"Supabase Storageへのアップロードに失敗しました: {exc}"
@@ -983,8 +1247,7 @@ class SupabaseRepository:
         encoded_path = "/".join(quote(seg, safe="") for seg in rel_path.split("/"))
         url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
         try:
-            with httpx.Client(timeout=15.0, transport=self.transport) as client:
-                client.delete(url, headers=self._headers())
+            self._http_request("DELETE", url, timeout=15.0, headers=self._headers())
         except httpx.RequestError:
             pass
 
@@ -1041,13 +1304,12 @@ class SupabaseRepository:
         auth_url = f"{self.settings.url}/storage/v1/object/{self.settings.storage_bucket}/{encoded_path}"
         pub_url = f"{self.settings.url}/storage/v1/object/public/{self.settings.storage_bucket}/{encoded_path}"
         try:
-            with httpx.Client(timeout=20.0, transport=self.transport) as client:
-                resp = client.get(auth_url, headers=self._headers())
-                if resp.status_code == 200:
-                    return resp.content
-                resp_pub = client.get(pub_url)
-                if resp_pub.status_code == 200:
-                    return resp_pub.content
+            resp = self._http_request("GET", auth_url, timeout=20.0, headers=self._headers())
+            if resp.status_code == 200:
+                return resp.content
+            resp_pub = self._http_request("GET", pub_url, timeout=20.0)
+            if resp_pub.status_code == 200:
+                return resp_pub.content
         except httpx.RequestError:
             return None
         return None
@@ -1056,8 +1318,67 @@ class SupabaseRepository:
         photo = self.get_photo(photo_id)
         if not photo:
             return
+        trip = self.get_trip(int(photo["trip_id"]))
+        if trip and trip.get("header_photo_id") == photo_id:
+            self._rest(
+                "PATCH",
+                "trips",
+                params={"id": f"eq.{trip['id']}"},
+                json_body={"header_photo_id": None},
+            )
         self._rest("DELETE", "photos", params={"id": f"eq.{photo_id}"})
         self._delete_storage_object(photo["file_path"])
+
+    # --- Saved Collages ---
+    def list_collages(self, trip_id: int) -> list[dict[str, Any]]:
+        rows = (
+            self._rest(
+                "GET",
+                "collages",
+                params={"trip_id": f"eq.{trip_id}", "order": "id.desc"},
+            )
+            or []
+        )
+        return sorted(rows, key=lambda r: -int(r["id"]))
+
+    def get_collage(self, collage_id: int) -> dict[str, Any] | None:
+        rows = self._rest(
+            "GET", "collages", params={"id": f"eq.{collage_id}", "limit": "1"}
+        )
+        return rows[0] if rows else None
+
+    def save_collage(
+        self,
+        trip_id: int,
+        title: str,
+        subtitle: str,
+        template: str,
+        theme: str,
+        raw_bytes: bytes,
+    ) -> dict[str, Any]:
+        unique_name = f"collage_{uuid.uuid4().hex}.png"
+        rel_path = f"{trip_id}/{unique_name}"
+        self._upload_storage_object(rel_path, raw_bytes, "image/png")
+
+        payload = {
+            "trip_id": trip_id,
+            "title": title,
+            "subtitle": subtitle,
+            "template": template,
+            "theme": theme,
+            "file_path": rel_path,
+        }
+        rows = self._rest(
+            "POST", "collages", json_body=payload, prefer="return=representation"
+        )
+        return rows[0]
+
+    def delete_collage(self, collage_id: int) -> None:
+        col = self.get_collage(collage_id)
+        if not col:
+            return
+        self._rest("DELETE", "collages", params={"id": f"eq.{collage_id}"})
+        self._delete_storage_object(col["file_path"])
 
     # --- Visited Regions ---
     def list_visited_regions(
@@ -1185,6 +1506,35 @@ class SupabaseRepository:
             "trip_members",
             params={"id": f"eq.{member_id}"},
             json_body={"name": name, "role": role},
+            prefer="return=representation",
+        )
+        return rows[0]
+
+    def update_member_plan(
+        self, member_id: int, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        for col in (
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if col in data:
+                payload[col] = data[col]
+        if not payload:
+            rows = self._rest(
+                "GET",
+                "trip_members",
+                params={"id": f"eq.{member_id}", "limit": "1"},
+            )
+            return rows[0]
+        rows = self._rest(
+            "PATCH",
+            "trip_members",
+            params={"id": f"eq.{member_id}"},
+            json_body=payload,
             prefer="return=representation",
         )
         return rows[0]

@@ -35,6 +35,7 @@ class FakeSupabaseBackend:
             "wish_items": [],
             "bookings": [],
             "photos": [],
+            "collages": [],
             "visited_regions": [],
             "trip_members": [],
             "trip_comments": [],
@@ -140,6 +141,7 @@ class FakeSupabaseBackend:
                     "wish_items",
                     "bookings",
                     "photos",
+                    "collages",
                     "trip_members",
                     "trip_comments",
                 ):
@@ -336,6 +338,33 @@ def test_supabase_repository_crud_and_idempotent_sqlite_sync(
     remote_photos = sb_repo.list_photos(remote_trip["id"])
     assert len(remote_photos) == 1
     assert sb_repo.read_photo_bytes(remote_photos[0]["file_path"]) == img_buf.getvalue()
+
+    # Header photo selection and cleanup also work on SupabaseRepository
+    rp_id = remote_photos[0]["id"]
+    with_hdr = sb_repo.update_trip(
+        remote_trip["id"], {**remote_trip, "header_photo_id": rp_id}
+    )
+    assert with_hdr["header_photo_id"] == rp_id
+    assert with_hdr["header_image_url"] is not None
+    sb_repo.delete_photo(rp_id)
+    after_hdr_del = sb_repo.get_trip(remote_trip["id"])
+    assert after_hdr_del is not None
+    assert after_hdr_del["header_photo_id"] is None
+    assert after_hdr_del["header_image_url"] is None
+
+    # Saved collages work on SupabaseRepository too
+    saved_col = sb_repo.save_collage(
+        trip_id=remote_trip["id"],
+        title="京都まとめ",
+        subtitle="2026.10",
+        template="polaroid",
+        theme="cream",
+        raw_bytes=img_buf.getvalue(),
+    )
+    assert len(sb_repo.list_collages(remote_trip["id"])) == 1
+    assert sb_repo.read_photo_bytes(saved_col["file_path"]) == img_buf.getvalue()
+    sb_repo.delete_collage(saved_col["id"])
+    assert sb_repo.list_collages(remote_trip["id"]) == []
 
 
 def test_inprocess_cloud_mode_multiuser_share_id_collaboration(

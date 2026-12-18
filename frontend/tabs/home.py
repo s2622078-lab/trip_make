@@ -574,7 +574,13 @@ def _render_summary_and_map_section(
                     t_photos = client.list_photos(tid)
                 except ApiClientError:
                     t_photos = []
-                cover_uri = _photo_data_uri(client, t_photos[0]) if t_photos else None
+                header_photo = (
+                    next((p for p in t_photos if p["id"] == t.get("header_photo_id")), None)
+                    if t.get("header_photo_id")
+                    else None
+                )
+                cover_photo = header_photo or (t_photos[0] if t_photos else None)
+                cover_uri = _photo_data_uri(client, cover_photo) if cover_photo else None
                 visited_names = list(dict.fromkeys(regions_by_trip.get(tid, [])))
 
                 with cols[idx % 2]:
@@ -643,26 +649,42 @@ def _render_summary_and_map_section(
             unsafe_allow_html=True,
         )
         st.markdown('<hr class="tm-section-rule" />', unsafe_allow_html=True)
-        if trip is not None:
-            trip_id = trip["id"]
-            scope = st.radio(
-                "表示範囲",
-                ["全旅行の累計", "この旅行のみ"],
-                horizontal=True,
-                label_visibility="collapsed",
-                key=f"home_map_scope_{trip_id}",
-            )
-            shown_visited = all_visited if scope == "全旅行の累計" else trip_visited
-        else:
-            shown_visited = all_visited
-
-        map_html = render_japan_map_html(
-            shown_visited,
-            prefectures,
-            compact=True,
-            borderless=True,
+        _render_home_japan_map_fragment(
+            trip_id=trip["id"] if trip is not None else None,
+            all_visited=all_visited,
+            trip_visited=trip_visited,
+            prefectures=prefectures,
         )
-        components.html(map_html, height=480, scrolling=False)
+
+
+@st.fragment
+def _render_home_japan_map_fragment(
+    *,
+    trip_id: int | None,
+    all_visited: list[dict[str, Any]],
+    trip_visited: list[dict[str, Any]],
+    prefectures: list[dict[str, Any]],
+) -> None:
+    """Partial-rerun fragment for toggling Japan map scope without reloading the Home page."""
+    if trip_id is not None:
+        scope = st.radio(
+            "表示範囲",
+            ["全旅行の累計", "この旅行のみ"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key=f"home_map_scope_{trip_id}",
+        )
+        shown_visited = all_visited if scope == "全旅行の累計" else trip_visited
+    else:
+        shown_visited = all_visited
+
+    map_html = render_japan_map_html(
+        shown_visited,
+        prefectures,
+        compact=True,
+        borderless=True,
+    )
+    components.html(map_html, height=480, scrolling=False)
 
 
 def _render_trip_edit_panel(client: ApiClient, trip: dict[str, Any]) -> None:
@@ -790,6 +812,7 @@ def render_home_page(
             ):
                 st.session_state["selected_trip_id"] = None
                 st.query_params.pop("trip", None)
+                st.query_params.pop("share", None)
                 st.session_state["home_show_trip_edit"] = False
                 st.rerun()
         else:
