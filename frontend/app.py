@@ -97,7 +97,6 @@ st.markdown(
       [data-testid="stHeaderActionElements"] {
         display: none !important;
       }
-
     </style>
     """,
     unsafe_allow_html=True,
@@ -275,71 +274,6 @@ def _spot_search_query(item: dict[str, Any], dest: str) -> str:
     if hint and hint not in name:
         return f"{name} {hint}"
     return name
-
-
-def _render_plan_route_map(trip: dict[str, Any]) -> None:
-    """計画ページに移動ルート地図（Mapbox Geocoding + Directions）を表示する."""
-    st.divider()
-    st.subheader("移動ルートマップ（Mapbox）")
-
-    token = get_mapbox_key()
-    if not token:
-        st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
-        return
-
-    fs = trip.get("flight_search_results") if isinstance(trip.get("flight_search_results"), dict) else {}
-    origin = (fs.get("transit_origin") or trip.get("origin") or "").strip()
-    destination = (fs.get("transit_destination") or trip.get("destination") or "").strip()
-    if not origin or not destination:
-        st.caption("出発地と目的地を設定すると、ここに移動ルート地図が表示されます。")
-        return
-
-    try:
-        start = _geocode_place(origin, token)
-        end = _geocode_place(destination, token)
-    except requests.RequestException as exc:
-        st.warning(f"Mapbox位置情報の取得に失敗しました: {exc}")
-        return
-
-    if not start or not end:
-        st.warning(f"「{origin}」または「{destination}」の位置が見つかりませんでした。")
-        return
-
-    try:
-        path = _fetch_mapbox_route(start, end, token)
-    except requests.RequestException:
-        path = [list(start), list(end)]
-
-    path_layer = pdk.Layer(
-        "PathLayer",
-        data=[{"path": path, "name": f"{origin} → {destination}"}],
-        get_path="path",
-        get_color=[29, 78, 216, 220],
-        width_scale=20,
-        width_min_pixels=4,
-    )
-    point_layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=[
-            {"position": list(start), "name": f"出発: {origin}", "color": [16, 185, 129, 255]},
-            {"position": list(end), "name": f"到着: {destination}", "color": [239, 68, 68, 255]},
-        ],
-        get_position="position",
-        get_fill_color="color",
-        get_radius=800,
-        radius_min_pixels=6,
-        radius_max_pixels=12,
-    )
-    view_state = _fit_view_state([list(start), list(end)])
-    deck = pdk.Deck(
-        layers=[path_layer, point_layer],
-        initial_view_state=view_state,
-        map_provider="mapbox",
-        map_style="mapbox://styles/mapbox/streets-v12",
-        api_keys={"mapbox": token},
-        tooltip={"text": "{name}"},
-    )
-    st.pydeck_chart(deck, use_container_width=True)
 
 
 def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
@@ -1532,7 +1466,6 @@ def main() -> None:
                 return
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
-        _render_plan_route_map(trip)
         _render_day_spots_map(client, trip)
     elif current_page == PAGE_WISHLIST:
         if trip is None:
