@@ -119,3 +119,80 @@ def test_reload_preserves_created_and_joined_trips_via_query_params_and_cookies(
     assert reloaded_cookie.session_state["selected_trip_id"] == created_id
     assert any("京都" in b.label for b in reloaded_cookie.sidebar.button)
     assert not any(other_trip["destination"] in b.label for b in reloaded_cookie.sidebar.button)
+
+
+def test_cookie_manager_with_expires_at_restores_login_and_last_trip_on_tab_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime
+    import extra_streamlit_components as stx
+
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TRIP_MAKE_ISOLATED_SESSIONS", "1")
+    monkeypatch.setenv("TRIP_MAKE_ENABLE_COOKIE_MANAGER", "1")
+    monkeypatch.delenv("API_BASE_URL", raising=False)
+    init_db()
+
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "札幌ウィンター旅",
+                "origin": "東京",
+                "destination": "札幌",
+                "start_window": "2027-01-10",
+                "end_window": "2027-01-14",
+                "nights": 2,
+                "budget": 60000,
+            },
+        ).json()
+        tid = trip["id"]
+        code = trip["share_code"]
+
+    cookie_jar: dict[str, str] = {}
+    recorded_expirations: dict[str, datetime] = {}
+
+    class FakeCookieManager:
+        def __init__(self, key: str = "init") -> None:
+            self.cookies = dict(cookie_jar)
+
+        def get(self, cookie: str) -> str | None:
+            return cookie_jar.get(cookie)
+
+        def set(
+            self,
+            cookie: str,
+            val: Any,
+            key: str = "set",
+            path: str = "/",
+            expires_at: datetime | None = None,
+            **kwargs: Any,
+        ) -> None:
+            assert expires_at is not None and expires_at > datetime.now()
+            cookie_jar[cookie] = str(val)
+            recorded_expirations[cookie] = expires_at
+
+    monkeypatch.setattr(stx, "CookieManager", FakeCookieManager)
+
+    # 1. Join via share code as "はなこ" -> cookies saved with expires_at
+    tab1 = AppTest.from_file(APP_PATH, default_timeout=15)
+    tab1.run()
+    tab1.sidebar.text_input(key="sidebar_join_code").input(code)
+    tab1.sidebar.text_input(key="sidebar_join_name").input("はなこ")
+    [b for b in tab1.sidebar.button if b.label == "計画に参加する"][0].click().run()
+    assert not tab1.exception
+    assert cookie_jar["tm_member_name"] == "はなこ"
+    assert cookie_jar["tm_selected_share"] == code
+    assert code in cookie_jar["tm_share_ids"]
+    assert {"tm_member_name", "tm_selected_share", "tm_share_ids"}.issubset(
+        recorded_expirations
+    )
+
+    # 2. Close tab and reopen bare root URL (fresh AppTest, no query_params)
+    tab2 = AppTest.from_file(APP_PATH, default_timeout=15)
+    tab2.run()
+    assert not tab2.exception
+    assert tab2.session_state["current_member_name"] == "はなこ"
+    assert tab2.session_state["selected_trip_id"] == tid
+    assert any("ログイン中: はなこ" in c.value for c in tab2.sidebar.caption)
+    assert any("札幌" in b.label for b in tab2.sidebar.button)
