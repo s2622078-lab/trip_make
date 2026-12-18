@@ -13,6 +13,12 @@ from streamlit.testing.v1 import AppTest
 
 from backend.db import init_db
 from backend.main import app
+from backend.services.collage import (
+    DEFAULT_NEWSPAPER_BODY,
+    DEFAULT_NEWSPAPER_CAPTION,
+    DEFAULT_NEWSPAPER_FOOTER,
+    DEFAULT_NEWSPAPER_HEADLINE,
+)
 from frontend.api_client import ApiClient, ApiClientError
 
 APP_PATH = Path(__file__).resolve().parent.parent / "frontend" / "app.py"
@@ -83,22 +89,22 @@ def test_saved_collages_empty_save_preview_and_delete_ui(isolated_api: TestClien
     assert at.text_input(key=f"col_headline_{tid}").value == ""
     assert (
         at.text_input(key=f"col_headline_{tid}").placeholder
-        == "旅の足跡をめぐる、心温まる冬の散歩道"
+        == DEFAULT_NEWSPAPER_HEADLINE
     )
     assert at.text_area(key=f"col_body_{tid}").value == ""
     assert (
         at.text_area(key=f"col_body_{tid}").placeholder
-        == "澄んだ空気に包まれた街を歩きながら、旅先で出会った風景や美味しい記憶を記録する。"
+        == DEFAULT_NEWSPAPER_BODY
     )
     assert at.text_input(key=f"col_footer_{tid}").value == ""
     assert (
         at.text_input(key=f"col_footer_{tid}").placeholder
-        == "本日の旅メモ ｜ 天気：晴れ ｜ 場所：都内散策"
+        == DEFAULT_NEWSPAPER_FOOTER
     )
     assert at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").value == ""
     assert (
         at.text_input(key=f"col_news_cap_{tid}_1_{saved_pid}").placeholder
-        == "写真について記入"
+        == DEFAULT_NEWSPAPER_CAPTION
     )
 
     # Blank submission still succeeds cleanly using placeholder fallbacks
