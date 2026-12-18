@@ -262,21 +262,12 @@ def _spot_search_query(item: dict[str, Any], dest: str) -> str:
     return name
 
 
-def _get_mapbox_token() -> str:
-    """Read Mapbox access token from Streamlit secrets or environment variables."""
-    for key in ("MAPBOX_API_KEY", "MAPBOX_ACCESS_TOKEN", "MAPBOX_TOKEN"):
-        val = (st.secrets.get(key, "") or os.environ.get(key, "")).strip()
-        if val:
-            return val
-    return ""
-
-
 def _render_plan_route_map(trip: dict[str, Any]) -> None:
     """計画ページに移動ルート地図（Mapbox Geocoding + Directions）を表示する."""
     st.divider()
     st.subheader("移動ルートマップ（Mapbox）")
 
-    token = _get_mapbox_token()
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
     if not token:
         st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
         return
@@ -328,7 +319,6 @@ def _render_plan_route_map(trip: dict[str, Any]) -> None:
     deck = pdk.Deck(
         layers=[path_layer, point_layer],
         initial_view_state=view_state,
-        map_provider="mapbox",
         map_style="mapbox://styles/mapbox/streets-v12",
         api_keys={"mapbox": token},
         tooltip={"text": "{name}"},
@@ -342,7 +332,7 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     st.subheader("日別 行きたい場所マップ")
     st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
 
-    token = _get_mapbox_token()
+    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
     if not token:
         st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
         return
@@ -471,7 +461,6 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     deck = pdk.Deck(
         layers=layers,
         initial_view_state=_fit_view_state(all_points),
-        map_provider="mapbox",
         map_style="mapbox://styles/mapbox/streets-v12",
         api_keys={"mapbox": token},
         tooltip={"text": "{name}"},
