@@ -41,6 +41,11 @@ def _read_setting(key: str, default: str = "") -> str:
                 val = st.secrets.get(key, "")
                 if val is not None and str(val).strip():
                     return str(val).strip()
+                for sec_val in st.secrets.values():
+                    if isinstance(sec_val, dict) or hasattr(sec_val, "get"):
+                        nested = sec_val.get(key, "")
+                        if nested is not None and str(nested).strip():
+                            return str(nested).strip()
         except Exception:
             pass
 
@@ -81,7 +86,7 @@ def get_supabase_settings() -> SupabaseSettings:
 
 def get_serpapi_key() -> str:
     """Return SerpApi API key from environment variables or Streamlit secrets."""
-    return _read_setting("SERPAPI_KEY")
+    return _read_setting("SERPAPI_KEY").strip().strip('"').strip("'")
 
 
 def get_mapbox_key() -> str:
