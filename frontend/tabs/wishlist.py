@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from typing import Any, Callable
+from urllib.parse import quote_plus
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -18,6 +19,40 @@ TIER_COLORS = {
     "安い": "#3B82F6",
     "高め": "#F59E0B",
 }
+
+
+_GENERIC_WISH_NAMES = {
+    "気になるスポット",
+    "sns保存スポット",
+    "www.instagram.com",
+    "instagram.com",
+    "x.com",
+    "twitter.com",
+    "www.tiktok.com",
+    "tiktok.com",
+}
+
+
+def _extract_address_from_memo(memo: str) -> str:
+    m = re.search(r"住所[:：]\s*([^/\n]+)", memo or "")
+    return m.group(1).strip() if m else ""
+
+
+def _build_wishlist_google_maps_url(item: dict[str, Any]) -> str | None:
+    """Build a Google Maps search URL prioritizing shop/spot name over address."""
+    raw_name = (item.get("name") or "").strip()
+    is_real_name = bool(raw_name) and raw_name.lower() not in _GENERIC_WISH_NAMES and "." not in raw_name
+    address = (item.get("address") or "").strip() or _extract_address_from_memo(
+        item.get("memo") or ""
+    )
+
+    if is_real_name:
+        query = raw_name
+    elif address:
+        query = address
+    else:
+        return None
+    return f"https://www.google.com/maps/search/?api=1&query={quote_plus(query)}"
 
 
 def _extract_instagram_embed_url(url: str) -> str | None:
@@ -34,6 +69,8 @@ def _detect_sns_badge(url: str) -> tuple[str, str]:
     u = url.lower()
     if "instagram.com" in u:
         return ("Instagram動画/投稿", "#E1306C")
+    if "x.com" in u or "twitter.com" in u:
+        return ("X (Twitter)", "#0F172A")
     if "tiktok.com" in u:
         return ("TikTok動画", "#0F172A")
     if "youtube.com" in u or "youtu.be" in u:
@@ -74,8 +111,8 @@ def render_wishlist_tab(
     with st.container(border=True):
         st.markdown("#### SNS動画・投稿をそのまま保存")
         share_text = st.text_area(
-            "Instagram / TikTok / Googleマップの「リンクをコピー」または共有テキストを貼り付け",
-            placeholder="例: 京都の隠れ家カフェ〇〇 https://www.instagram.com/reel/...",
+            "X (Twitter) / Instagram / TikTok / Googleマップの「リンクをコピー」または投稿テキストを貼り付け",
+            placeholder="例: https://x.com/... または https://www.instagram.com/reel/... （投稿文から店名・住所を自動抽出）",
             height=80,
             key=f"wish_share_input_{trip_id}",
         )
@@ -98,12 +135,17 @@ def render_wishlist_tab(
                         if m_url:
                             spot_url = m_url.group(0)
                     spot_area = quick_area.strip() or (parsed.get("area") or "").strip()
+                    spot_addr = (parsed.get("address") or "").strip()
                     memo_parts = []
+                    if spot_addr:
+                        memo_parts.append(f"住所: {spot_addr}")
                     if quick_note.strip():
                         memo_parts.append(quick_note.strip())
                     raw_clean = share_text.replace(spot_url, "").strip()
                     if raw_clean and raw_clean != spot_name:
                         memo_parts.append(f"引用: {raw_clean[:80]}")
+                    elif parsed.get("post_text"):
+                        memo_parts.append(f"投稿: {parsed['post_text'][:100]}")
 
                     client.create_wish_item(
                         trip_id,
@@ -118,7 +160,9 @@ def render_wishlist_tab(
                             "memo": " / ".join(memo_parts),
                         },
                     )
-                    st.success(f"「{spot_name}」をウィッシュリストに保存しました！")
+                    st.session_state[f"wish_parsed_preview_{trip_id}"] = parsed
+                    addr_note = f"（住所: {spot_addr}）" if spot_addr else ""
+                    st.success(f"「{spot_name}」{addr_note}をウィッシュリストに保存しました！")
                     st.rerun()
                 except ApiClientError as exc:
                     st.error(str(exc))
@@ -129,13 +173,42 @@ def render_wishlist_tab(
             else:
                 try:
                     parsed = client.parse_wish_url(share_text)
-                    st.session_state[f"w_name_{trip_id}"] = parsed["name"]
+                    st.session_state[f"w_name_{trip_id}"] = parsed.get("shop_name") or parsed["name"]
                     st.session_state[f"w_url_{trip_id}"] = parsed["url"]
                     if parsed["area"]:
                         st.session_state[f"w_area_{trip_id}"] = parsed["area"]
-                    st.success("スポット情報を下の入力欄にセットしました。")
+                    fill_memo = []
+                    if parsed.get("address"):
+                        fill_memo.append(f"住所: {parsed['address']}")
+                    if parsed.get("post_text"):
+                        fill_memo.append(parsed["post_text"][:150])
+                    if fill_memo:
+                        st.session_state[f"w_memo_{trip_id}"] = " / ".join(fill_memo)
+                    st.session_state[f"wish_parsed_preview_{trip_id}"] = parsed
+                    st.success("投稿内容から店名・住所を抽出して下の入力欄にセットしました。")
                 except ApiClientError as exc:
                     st.error(str(exc))
+
+        preview = st.session_state.get(f"wish_parsed_preview_{trip_id}")
+        if isinstance(preview, dict) and (preview.get("address") or preview.get("post_text")):
+            with st.container(border=True):
+                p_lbl = preview.get("source_platform") or "SNS"
+                st.caption(f"抽出結果（{p_lbl}）")
+                st.markdown(
+                    f"**店名/スポット:** {preview.get('shop_name') or preview.get('name') or '-'}　|　"
+                    f"**住所:** {preview.get('address') or '（投稿内に記載なし）'}　|　"
+                    f"**エリア:** {preview.get('area') or '-'}"
+                )
+                if preview.get("post_text"):
+                    st.caption(f"投稿内容: {preview['post_text']}")
+                preview_gmap = _build_wishlist_google_maps_url(
+                    {
+                        "name": preview.get("shop_name") or preview.get("name") or "",
+                        "address": preview.get("address") or "",
+                    }
+                )
+                if preview_gmap:
+                    st.link_button("Googleマップで検索", preview_gmap)
 
     day_options = [None] + list(range(1, total_days + 1))
     with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=False):
@@ -255,8 +328,16 @@ def render_wishlist_tab(
                     )
                     if it["memo"]:
                         st.caption(it["memo"])
-                    if item_url:
+                    gmap_url = _build_wishlist_google_maps_url(it)
+                    if item_url and gmap_url:
+                        lb1, lb2 = st.columns(2)
+                        lb1.link_button("保存した動画・リンクを開く", item_url, use_container_width=True)
+                        lb2.link_button("Googleマップで検索", gmap_url, use_container_width=True)
+                    elif item_url:
                         st.link_button("保存した動画・リンクを開く", item_url)
+                    elif gmap_url:
+                        st.link_button("Googleマップで検索", gmap_url)
+                    if item_url:
                         embed_url = _extract_instagram_embed_url(item_url)
                         if embed_url:
                             with st.expander("Instagramプレビューを表示"):

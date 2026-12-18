@@ -6,6 +6,11 @@ import re
 from urllib.parse import unquote, urlparse
 
 from backend.services.exif_geo import JAPAN_PREFECTURES
+from backend.services.sns_ner import (
+    detect_sns_platform,
+    extract_place_entities,
+    fetch_sns_post_text,
+)
 
 URL_RE = re.compile(r"https?://[^\s<>\"'\]\)」』]+")
 
@@ -126,15 +131,24 @@ def _detect_area_from_text(text: str) -> str:
     return ""
 
 
-def parse_wish_share_text(text: str) -> dict:
-    """Extract spot name, URL, and area hint from Google Maps or SNS share text."""
+def parse_wish_share_text(text: str, *, transport=None) -> dict:
+    """Extract spot/shop name, address, URL, and area from X/Instagram/Maps share text."""
     cleaned = text.strip()
     url = _extract_first_url(cleaned)
+    platform = detect_sns_platform(url)
 
-    # Remove URL from text to see if share text already carries a human title
+    # Remove URL from text to see if share text already carries a human title/caption
     remainder = URL_RE.sub("", cleaned).strip(" \n\r\t-・|｜『』「」")
-    name = ""
-    if remainder:
+
+    fetched_post = ""
+    if url and platform in ("X", "Instagram", "Web"):
+        fetched_post = fetch_sns_post_text(url, transport=transport)
+
+    analysis_text = "\n".join(part for part in (remainder, fetched_post) if part).strip()
+    entities = extract_place_entities(analysis_text)
+
+    name = entities["shop_name"]
+    if not name and remainder:
         first_line = next((ln.strip() for ln in remainder.splitlines() if ln.strip()), "")
         name = first_line[:120]
 
@@ -150,9 +164,13 @@ def parse_wish_share_text(text: str) -> dict:
     if not name:
         name = "気になるスポット"
 
-    area = _detect_area_from_text(f"{cleaned} {name}")
+    area = entities["area"] or _detect_area_from_text(f"{cleaned} {name}")
     return {
         "name": name,
         "url": url,
         "area": area,
+        "address": entities["address"],
+        "shop_name": entities["shop_name"] or name,
+        "post_text": fetched_post[:300] if fetched_post else remainder[:300],
+        "source_platform": platform,
     }

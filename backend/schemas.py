@@ -177,6 +177,10 @@ class WishUrlParseResponse(BaseModel):
     name: str
     url: str
     area: str
+    address: str = ""
+    shop_name: str = ""
+    post_text: str = ""
+    source_platform: str = ""
 
 
 # --- Bookings ---
