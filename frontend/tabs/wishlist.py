@@ -185,7 +185,13 @@ def render_wishlist_tab(
                     if fill_memo:
                         st.session_state[f"w_memo_{trip_id}"] = " / ".join(fill_memo)
                     st.session_state[f"wish_parsed_preview_{trip_id}"] = parsed
-                    st.success("投稿内容から店名・住所を抽出して下の入力欄にセットしました。")
+                    if not parsed.get("post_text") and parsed.get("source_platform") in ("Instagram", "X"):
+                        st.warning(
+                            f"{parsed['source_platform']} 側のアクセス制限によりURLのみから本文を取得できませんでした。"
+                            "投稿のキャプション文も一緒に貼り付けて再実行すると店名・住所を抽出できます。"
+                        )
+                    else:
+                        st.success("投稿内容から店名・住所を抽出して下の入力欄にセットしました。")
                 except ApiClientError as exc:
                     st.error(str(exc))
 

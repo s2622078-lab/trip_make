@@ -90,3 +90,25 @@ def test_wishlist_google_maps_url_prioritizes_shop_name_over_address() -> None:
 
     # Neither -> None
     assert _build_wishlist_google_maps_url({"name": "x.com", "memo": ""}) is None
+
+
+def test_instagram_json_caption_and_pin_address_with_prev_line_shop() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "instagram.com/p/XYZ789/embed/captioned/" in str(request.url):
+            return httpx.Response(
+                200,
+                text=(
+                    '<script>{"edge_media_to_caption":{"edges":[{"node":{"text":'
+                    '"スターバックス 渋谷店\\n📍東京都渋谷区神南1-2-3 2F\\n#渋谷カフェ"'
+                    "}}]}}</script>"
+                ),
+            )
+        return httpx.Response(404)
+
+    res = parse_wish_share_text(
+        "https://www.instagram.com/p/XYZ789/",
+        transport=httpx.MockTransport(handler),
+    )
+    assert res["shop_name"] == "スターバックス 渋谷店"
+    assert "東京都渋谷区神南1-2-3" in res["address"]
+    assert res["area"] == "東京都"

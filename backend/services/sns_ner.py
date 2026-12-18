@@ -21,7 +21,7 @@ _HEADERS = {
 }
 
 _LABEL_SHOP_RE = re.compile(
-    r"(?:店名|店舗名|お店|場所|スポット|施設名|名称|Store|Shop|Place)\s*[:：]\s*([^\n\r#＃]+)",
+    r"(?:店名|店舗名|店舗|お店|場所|スポット|施設名|名称|Store|Shop|Place)\s*[:：]\s*([^\n\r#＃]+)",
     re.IGNORECASE,
 )
 _LABEL_ADDR_RE = re.compile(
@@ -183,6 +183,35 @@ def fetch_sns_post_text(
                             cap_txt = _strip_html(m_cap.group(1))
                             if cap_txt:
                                 return cap_txt
+                        m_json_cap = re.search(
+                            r'"edge_media_to_caption"\s*:\s*\{"edges"\s*:\s*\[\{"node"\s*:\s*\{"text"\s*:\s*"((?:\\.|[^"\\])+)"',
+                            resp.text,
+                        )
+                        if m_json_cap:
+                            try:
+                                import json
+
+                                cap_val = json.loads(f'"{m_json_cap.group(1)}"').strip()
+                                if cap_val:
+                                    return cap_val
+                            except Exception:
+                                pass
+
+                # Crawler User-Agent fallback for og:description on Instagram post URL
+                ig_resp = client.get(
+                    url,
+                    headers={"User-Agent": "facebookexternalhit/1.1", "Accept-Language": "ja,en;q=0.8"},
+                )
+                if ig_resp.status_code == 200:
+                    for pat in (
+                        r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)["\']',
+                        r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+                    ):
+                        m_og = re.search(pat, ig_resp.text, re.IGNORECASE)
+                        if m_og:
+                            val = html.unescape(m_og.group(1)).strip()
+                            if val:
+                                return val
 
             resp = client.get(url)
             if resp.status_code == 200:
@@ -245,10 +274,12 @@ def extract_place_entities(text: str) -> dict[str, str]:
     if not shop_name:
         for m_pin in _PIN_LINE_RE.finditer(cleaned):
             cand = m_pin.group(1).strip(" 　・|｜")
-            # If the pin line is purely an address, skip it as shop_name unless no other candidate
-            if cand and cand != address and not _FULL_ADDR_RE.fullmatch(cand):
-                shop_name = cand[:80]
-                break
+            if not cand or cand == address:
+                continue
+            if _FULL_ADDR_RE.search(cand) or _WARD_ADDR_RE.search(cand) or cand.startswith("〒"):
+                continue
+            shop_name = cand[:80]
+            break
 
     if not shop_name:
         for m_br in _BRACKET_ENTITY_RE.finditer(cleaned):
@@ -261,9 +292,23 @@ def extract_place_entities(text: str) -> dict[str, str]:
             break
 
     if not shop_name:
-        m_suf = _SHOP_SUFFIX_RE.search(cleaned)
+        no_hash_text = re.sub(r"[#＃][^\s#＃]+", " ", cleaned)
+        m_suf = _SHOP_SUFFIX_RE.search(no_hash_text)
         if m_suf:
             shop_name = m_suf.group(1).strip()
+
+    if not shop_name and address:
+        lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+        for idx, ln in enumerate(lines):
+            if address in ln and idx > 0:
+                prev_ln = re.sub(r"^[📍🏠🏨🍽️☕🍜🍺🚩\s]+", "", lines[idx - 1]).strip()
+                if (
+                    prev_ln
+                    and not prev_ln.startswith(("#", "＃", "@", "＠", "http"))
+                    and len(prev_ln) <= 45
+                ):
+                    shop_name = prev_ln
+                    break
 
     area = _detect_area(f"{address} {shop_name} {cleaned}")
     return {
