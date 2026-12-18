@@ -258,57 +258,6 @@ def render_wishlist_tab(
                     st.rerun()
 
     day_options = [None] + list(range(1, total_days + 1))
-    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=False):
-        with st.form(f"create_wish_form_{trip_id}"):
-            c1, c2, c3 = st.columns([2, 1, 1])
-            w_name = c1.text_input(
-                "スポット / グルメ名*",
-                placeholder="例: 〇〇食堂 / 〇〇美術館",
-                key=f"w_name_{trip_id}",
-            )
-            w_cat = c2.selectbox("カテゴリ", options=CATEGORIES, key=f"w_cat_{trip_id}")
-            w_tier = c3.selectbox("予算感", options=BUDGET_TIERS, index=1, key=f"w_tier_{trip_id}")
-
-            c4, c5, c6, c7 = st.columns([1.5, 1, 1.5, 1])
-            w_area = c4.text_input(
-                "エリア（自動グループ化用）",
-                placeholder="例: 祇園 / 那覇 / 栄",
-                key=f"w_area_{trip_id}",
-            )
-            w_cost = c5.number_input(
-                "概算費用 (円)", min_value=0, step=100, value=0, key=f"w_cost_{trip_id}"
-            )
-            w_url = c6.text_input("URL（インスタ・TikTok・地図など）", key=f"w_url_{trip_id}")
-            w_day = c7.selectbox(
-                "割り当て日",
-                options=day_options,
-                format_func=lambda d: "未定" if d is None else f"{d}日目",
-                key=f"w_day_{trip_id}",
-            )
-            w_memo = st.text_input("メモ", key=f"w_memo_{trip_id}")
-
-            if st.form_submit_button("ウィッシュリストに追加", type="primary"):
-                if not w_name.strip():
-                    st.error("スポット名を入力してください。")
-                else:
-                    try:
-                        client.create_wish_item(
-                            trip_id,
-                            {
-                                "name": w_name.strip(),
-                                "category": w_cat,
-                                "budget_tier": w_tier,
-                                "area": w_area.strip(),
-                                "estimated_cost": int(w_cost),
-                                "url": w_url.strip(),
-                                "assigned_day": w_day,
-                                "memo": w_memo.strip(),
-                            },
-                        )
-                        st.success("ウィッシュリストに追加しました。")
-                        st.rerun()
-                    except ApiClientError as exc:
-                        st.error(str(exc))
 
     try:
         items = client.list_wish_items(trip_id)
