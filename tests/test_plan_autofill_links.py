@@ -97,3 +97,66 @@ def test_get_search_box_params_reads_session_state(monkeypatch) -> None:
     assert params["hotel_query"] == "難波"
     assert params["start_date"] == date(2027, 1, 1)
     assert params["end_date"] == date(2027, 1, 15)
+
+
+def test_search_flights_extracts_outbound_and_return_times() -> None:
+    import httpx
+    from backend.services.flight_search import clear_flight_cache, search_flights_serpapi
+
+    clear_flight_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if "departure_token" in params:
+            return httpx.Response(
+                200,
+                json={
+                    "best_flights": [
+                        {
+                            "price": 24000,
+                            "flights": [
+                                {
+                                    "airline": "ANA",
+                                    "departure_airport": {"time": "2027-01-03 18:10"},
+                                    "arrival_airport": {"time": "2027-01-03 19:25"},
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "price_insights": {"lowest_price": 24000, "price_level": "low"},
+                "best_flights": [
+                    {
+                        "price": 24000,
+                        "departure_token": "tok_ret_1",
+                        "flights": [
+                            {
+                                "airline": "ANA",
+                                "departure_airport": {"time": "2027-01-01 08:15"},
+                                "arrival_airport": {"time": "2027-01-01 09:30"},
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+    res = search_flights_serpapi(
+        departure_id="HND",
+        arrival_id="KIX",
+        start_date=date(2027, 1, 1),
+        end_date=date(2027, 1, 3),
+        nights=2,
+        api_key="dummy_key",
+        transport=httpx.MockTransport(handler),
+    )
+    ch = res["cheapest"]
+    assert ch is not None
+    assert ch["outbound_departure_time"] == "08:15"
+    assert ch["outbound_arrival_time"] == "09:30"
+    assert ch["return_departure_time"] == "18:10"
+    assert ch["return_arrival_time"] == "19:25"
