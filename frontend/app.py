@@ -1196,18 +1196,6 @@ def main() -> None:
                 use_container_width=True,
             ):
                 _perform_logout(client, cookie_manager)
-            if st.button(
-                "アカウントを消去",
-                key="sidebar_delete_account_btn",
-                use_container_width=True,
-            ):
-                open_delete_account_dialog(
-                    client,
-                    auth_user,
-                    on_deleted=lambda: _clear_local_auth_state(
-                        client, "アカウントを消去しました。"
-                    ),
-                )
         else:
             st.caption(f"ログイン中: {st.session_state.get('current_member_name', '自分')}")
             if st.button(
@@ -1376,6 +1364,49 @@ def main() -> None:
                             )
                         if len(t_photos) > 3:
                             st.caption(f"ほか {len(t_photos) - 3} 枚")
+
+        if auth_user is not None:
+            st.markdown(
+                """
+                <style>
+                  .st-key-sidebar_delete_account_btn {
+                    display: flex;
+                    justify-content: flex-end;
+                    margin-top: 28px;
+                  }
+                  .st-key-sidebar_delete_account_btn button {
+                    background: transparent !important;
+                    border: none !important;
+                    box-shadow: none !important;
+                    color: #94A3B8 !important;
+                    padding: 2px 4px !important;
+                    min-height: 22px !important;
+                    height: auto !important;
+                  }
+                  .st-key-sidebar_delete_account_btn button p {
+                    font-size: 0.72rem !important;
+                    font-weight: 400 !important;
+                    text-decoration: underline;
+                  }
+                  .st-key-sidebar_delete_account_btn button:hover {
+                    color: #64748B !important;
+                    background: transparent !important;
+                  }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                "アカウントを消去",
+                key="sidebar_delete_account_btn",
+            ):
+                open_delete_account_dialog(
+                    client,
+                    auth_user,
+                    on_deleted=lambda: _clear_local_auth_state(
+                        client, "アカウントを消去しました。"
+                    ),
+                )
 
     invite_code = (st.query_params.get("invite") or "").strip()
     if invite_code:
