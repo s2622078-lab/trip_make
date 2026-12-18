@@ -164,16 +164,11 @@ def render_japan_map_html(
 
         srcs = sources_by_code.get(code, set())
         full_name = name_by_code.get(code, short)
-        if "exif" in srcs:
-            fill = "#10B981"
-            stroke = "#047857"
-            text_color = "#FFFFFF"
-            status_text = "写真Exifで自動塗りつぶし"
-        elif "manual" in srcs:
+        if  "manual" in srcs:
             fill = "#3B82F6"
             stroke = "#1D4ED8"
             text_color = "#FFFFFF"
-            status_text = "手動登録で塗りつぶし"
+            status_text = "行った場所"
         else:
             # 未訪問：白地図スタイル
             fill = "#FFFFFF"
@@ -288,8 +283,7 @@ def render_japan_map_html(
       <div class="map-card">
         <div class="legend">
           <strong>達成状況: {visited_count} / 47 都道府県</strong>
-          <span class="legend-item"><span class="swatch" style="background:#10B981;"></span>写真Exif自動</span>
-          <span class="legend-item"><span class="swatch" style="background:#3B82F6;"></span>手動登録</span>
+          <span class="legend-item"><span class="swatch" style="background:#3B82F6;"></span>行った場所</span>
           <span class="legend-item"><span class="swatch" style="background:#FFFFFF; border:1.3px solid #64748B;"></span>未訪問</span>
         </div>
         <div class="svg-wrap">
