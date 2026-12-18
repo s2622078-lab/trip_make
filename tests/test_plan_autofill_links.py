@@ -57,7 +57,7 @@ def test_autofilled_transport_and_lodging_urls() -> None:
 
     lodging_urls = _build_autofilled_lodging_urls(params, start_d, end_d)
     assert "kw.travel.rakuten.co.jp/keyword/Search.do" in lodging_urls["rakuten_travel"]
-    assert "f_charset=utf-8" in lodging_urls["rakuten_travel"]
+    assert "f_query=%91%E5%8D%E3" in lodging_urls["rakuten_travel"]
     assert "f_nen1=2027&f_tuki1=1&f_hi1=1" in lodging_urls["rakuten_travel"]
     assert "f_nen2=2027&f_tuki2=1&f_hi2=3" in lodging_urls["rakuten_travel"]
     assert "f_otona_su=1" in lodging_urls["rakuten_travel"]

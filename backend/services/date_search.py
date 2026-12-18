@@ -58,7 +58,7 @@ def build_search_urls(
 
     rakuten_travel = (
         "https://kw.travel.rakuten.co.jp/keyword/Search.do"
-        f"?f_charset=utf-8&f_query={quote_plus(dest_clean)}"
+        f"?f_query={quote_plus(dest_clean, encoding='cp932', errors='ignore')}"
         f"&f_nen1={start_date.year}&f_tuki1={start_date.month}&f_hi1={start_date.day}"
         f"&f_nen2={end_date.year}&f_tuki2={end_date.month}&f_hi2={end_date.day}"
         "&f_otona_su=1&f_heya_su=1"

@@ -816,7 +816,7 @@ def _build_autofilled_lodging_urls(
     return {
         "rakuten_travel": (
             "https://kw.travel.rakuten.co.jp/keyword/Search.do"
-            f"?f_charset=utf-8&f_query={quote_plus(hotel_q)}"
+            f"?f_query={quote_plus(hotel_q, encoding='cp932', errors='ignore')}"
             f"&f_nen1={start_d.year}&f_tuki1={start_d.month}&f_hi1={start_d.day}"
             f"&f_nen2={end_d.year}&f_tuki2={end_d.month}&f_hi2={end_d.day}"
             f"&f_otona_su={adults}&f_heya_su=1"
