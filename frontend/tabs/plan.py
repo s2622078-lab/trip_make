@@ -1423,6 +1423,13 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             st.caption(
                 f"{searched_at_txt} | ※価格は検索時点の概算であり、予約時に変動する可能性があります。"
             )
+        elif isinstance(saved_results, dict) and saved_results.get("error"):
+            st.warning(f"航空券検索（SerpApi）: {saved_results['error']}")
+            if saved_results.get("fallback_url"):
+                st.link_button(
+                    "Google Flights で直接検索",
+                    saved_results["fallback_url"],
+                )
 
         if has_saved_hotels:
             props = saved_hotel_search.get("properties") or []
