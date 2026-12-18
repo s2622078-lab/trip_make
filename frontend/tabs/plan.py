@@ -1344,9 +1344,6 @@ def render_plan_page(
 
     effective_trip = _build_member_trip(trip, active_member)
 
-    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
-
-    # Real-time compact budget meter
     try:
         summary = client.get_summary(trip_id)
     except ApiClientError as exc:
@@ -1357,6 +1354,11 @@ def render_plan_page(
     total_est = summary["total_estimated"]
     remaining = budget - total_est
 
+    _render_share_and_members_panel(client, effective_trip, total_estimated=total_est)
+
+    _render_trip_condition_editor(client, effective_trip, active_member=active_member)
+
+    # Real-time compact budget meter
     with st.container(border=True):
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("設定予算", f"¥{budget:,}")
@@ -1371,8 +1373,6 @@ def render_plan_page(
         if budget > 0:
             ratio = min(1.0, total_est / budget)
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
-
-    _render_share_and_members_panel(client, effective_trip, total_estimated=total_est)
 
     _render_recommendations_panel(client, effective_trip)
 
