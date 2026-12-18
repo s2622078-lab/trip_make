@@ -29,6 +29,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+from backend.config import get_google_maps_key, get_mapbox_key  # noqa: E402
 from frontend.api_client import (  # noqa: E402
     ApiClient,
     ApiClientError,
@@ -277,7 +278,7 @@ def _render_plan_route_map(trip: dict[str, Any]) -> None:
     st.divider()
     st.subheader("移動ルートマップ（Mapbox）")
 
-    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
+    token = get_mapbox_key()
     if not token:
         st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると移動ルート地図が表示されます。")
         return
@@ -342,11 +343,11 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     st.subheader("日別 行きたい場所マップ")
     st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
 
-    token = (st.secrets.get("MAPBOX_API_KEY", "") or os.environ.get("MAPBOX_API_KEY", "")).strip()
+    token = get_mapbox_key()
     if not token:
         st.info("Streamlit Community Cloud の Secrets（または環境変数）に `MAPBOX_API_KEY` を設定すると地図が表示されます。")
         return
-    google_key = (st.secrets.get("GOOGLE_MAPS_API_KEY", "") or os.environ.get("GOOGLE_MAPS_API_KEY", "")).strip()
+    google_key = get_google_maps_key()
 
     try:
         wish_items = client.list_wish_items(trip["id"])
