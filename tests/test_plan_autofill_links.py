@@ -14,16 +14,9 @@ from frontend.tabs.plan import (
 )
 
 
-def test_resolve_plan_link_dates_prefers_window_when_out_of_range() -> None:
-    s_in, e_in = _resolve_plan_link_dates(
-        "2027-01-05", date(2027, 1, 1), date(2027, 1, 15), 2
-    )
-    assert (s_in, e_in) == (date(2027, 1, 5), date(2027, 1, 7))
-
-    s_out, e_out = _resolve_plan_link_dates(
-        "2026-12-20", date(2027, 1, 1), date(2027, 1, 15), 2
-    )
-    assert (s_out, e_out) == (date(2027, 1, 1), date(2027, 1, 3))
+def test_resolve_plan_link_dates_uses_window_start_and_nights() -> None:
+    s_d, e_d = _resolve_plan_link_dates(date(2027, 1, 1), 2)
+    assert (s_d, e_d) == (date(2027, 1, 1), date(2027, 1, 3))
 
 
 def test_autofilled_transport_and_lodging_urls() -> None:

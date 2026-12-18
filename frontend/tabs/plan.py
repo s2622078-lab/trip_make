@@ -392,9 +392,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
 
         sb = _get_search_box_params(trip, saved_flights if isinstance(saved_flights, dict) else None)
         link_start_d, link_end_d = _resolve_plan_link_dates(
-            rec["recommended_start_date"],
             sb["start_date"],
-            sb["end_date"],
             sb["nights"],
         )
         autofilled_lodging_urls = _build_autofilled_lodging_urls(sb, link_start_d, link_end_d)
@@ -719,19 +717,11 @@ def _get_search_box_params(
 
 
 def _resolve_plan_link_dates(
-    rec_start_iso: str,
     search_start: date,
-    search_end: date,
     nights: int,
 ) -> tuple[date, date]:
-    """Resolve outbound/check-in and return/check-out dates within the search window."""
-    try:
-        rec_start = date.fromisoformat(rec_start_iso)
-    except ValueError:
-        rec_start = search_start
-    latest_start = max(search_start, search_end - timedelta(days=nights))
-    out_d = rec_start if search_start <= rec_start <= latest_start else search_start
-    return out_d, out_d + timedelta(days=nights)
+    """Use the first day of the candidate window (出発可能日の初日) and nights for search URLs."""
+    return search_start, search_start + timedelta(days=max(1, int(nights)))
 
 
 def _build_autofilled_transport_url(
@@ -1198,7 +1188,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                             "error": combined_err,
                             "fallback_url": res.get("fallback_url")
                             or build_google_flights_url(
-                                dep_code, arr_code, start_d, end_d, int(adults_in)
+                                dep_code, arr_code, start_d, start_d + timedelta(days=int(nights_in)), int(adults_in)
                             ),
                             "hotel_fallback_url": (res.get("hotel_search") or {}).get("fallback_url")
                             or build_google_hotels_url(
@@ -1209,7 +1199,7 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     st.session_state[f"fs_error_{trip_id}"] = {
                         "error": str(exc),
                         "fallback_url": build_google_flights_url(
-                            dep_code, arr_code, start_d, end_d, int(adults_in)
+                            dep_code, arr_code, start_d, start_d + timedelta(days=int(nights_in)), int(adults_in)
                         ),
                         "hotel_fallback_url": build_google_hotels_url(
                             hotel_q, start_d, start_d + timedelta(days=int(nights_in)), int(adults_in)
