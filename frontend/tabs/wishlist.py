@@ -121,14 +121,18 @@ def render_wishlist_tab(
         quick_area = sc2.text_input("エリア（任意）", placeholder="例: 祇園 / 新宿", key=f"quick_area_{trip_id}")
         quick_note = sc3.text_input("ひとことメモ（任意）", placeholder="例: 抹茶パフェが有名・要予約", key=f"quick_note_{trip_id}")
 
-        b_save, b_fill = st.columns([1.5, 1.5])
-        if b_save.button("この動画・スポットを即保存する", type="primary", key=f"quick_save_wish_btn_{trip_id}", use_container_width=True):
+        if st.button(
+            "投稿を読み込んで確認する",
+            type="primary",
+            key=f"quick_parse_wish_btn_{trip_id}",
+            use_container_width=True,
+        ):
             if not share_text.strip():
                 st.warning("SNSのURLまたは共有テキストを貼り付けてください。")
             else:
                 try:
                     parsed = client.parse_wish_url(share_text)
-                    spot_name = (parsed.get("name") or "").strip() or "SNS保存スポット"
+                    spot_name = (parsed.get("shop_name") or parsed.get("name") or "").strip() or "SNS保存スポット"
                     spot_url = (parsed.get("url") or "").strip()
                     if not spot_url and "http" in share_text:
                         m_url = re.search(r"https?://\S+", share_text)
@@ -137,8 +141,6 @@ def render_wishlist_tab(
                     spot_area = quick_area.strip() or (parsed.get("area") or "").strip()
                     spot_addr = (parsed.get("address") or "").strip()
                     memo_parts = []
-                    if spot_addr:
-                        memo_parts.append(f"住所: {spot_addr}")
                     if quick_note.strip():
                         memo_parts.append(quick_note.strip())
                     raw_clean = share_text.replace(spot_url, "").strip()
@@ -147,78 +149,115 @@ def render_wishlist_tab(
                     elif parsed.get("post_text"):
                         memo_parts.append(f"投稿: {parsed['post_text'][:100]}")
 
-                    client.create_wish_item(
-                        trip_id,
-                        {
-                            "name": spot_name,
-                            "category": quick_cat,
-                            "budget_tier": "安い",
-                            "area": spot_area,
-                            "estimated_cost": 0,
-                            "url": spot_url,
-                            "assigned_day": None,
-                            "memo": " / ".join(memo_parts),
-                        },
-                    )
-                    st.session_state[f"wish_parsed_preview_{trip_id}"] = parsed
-                    addr_note = f"（住所: {spot_addr}）" if spot_addr else ""
-                    st.success(f"「{spot_name}」{addr_note}をウィッシュリストに保存しました！")
-                    st.rerun()
-                except ApiClientError as exc:
-                    st.error(str(exc))
-
-        if b_fill.button("下の詳細フォームに自動入力する", key=f"parse_wish_btn_{trip_id}", use_container_width=True):
-            if not share_text.strip():
-                st.warning("リンクまたはテキストを入力してください。")
-            else:
-                try:
-                    parsed = client.parse_wish_url(share_text)
-                    st.session_state[f"w_name_{trip_id}"] = parsed.get("shop_name") or parsed["name"]
-                    st.session_state[f"w_url_{trip_id}"] = parsed["url"]
-                    if parsed["area"]:
-                        st.session_state[f"w_area_{trip_id}"] = parsed["area"]
-                    fill_memo = []
-                    if parsed.get("address"):
-                        fill_memo.append(f"住所: {parsed['address']}")
-                    if parsed.get("post_text"):
-                        fill_memo.append(parsed["post_text"][:150])
-                    if fill_memo:
-                        st.session_state[f"w_memo_{trip_id}"] = " / ".join(fill_memo)
-                    st.session_state[f"wish_parsed_preview_{trip_id}"] = parsed
-                    if not parsed.get("post_text") and parsed.get("source_platform") in ("Instagram", "X"):
-                        st.warning(
-                            f"{parsed['source_platform']} 側のアクセス制限によりURLのみから本文を取得できませんでした。"
-                            "投稿のキャプション文も一緒に貼り付けて再実行すると店名・住所を抽出できます。"
-                        )
-                    else:
-                        st.success("投稿内容から店名・住所を抽出して下の入力欄にセットしました。")
-                except ApiClientError as exc:
-                    st.error(str(exc))
-
-        preview = st.session_state.get(f"wish_parsed_preview_{trip_id}")
-        if isinstance(preview, dict) and (preview.get("address") or preview.get("post_text")):
-            with st.container(border=True):
-                p_lbl = preview.get("source_platform") or "SNS"
-                st.caption(f"抽出結果（{p_lbl}）")
-                st.markdown(
-                    f"**店名/スポット:** {preview.get('shop_name') or preview.get('name') or '-'}　|　"
-                    f"**住所:** {preview.get('address') or '（投稿内に記載なし）'}　|　"
-                    f"**エリア:** {preview.get('area') or '-'}"
-                )
-                if preview.get("post_text"):
-                    st.caption(f"投稿内容: {preview['post_text']}")
-                preview_gmap = _build_wishlist_google_maps_url(
-                    {
-                        "name": preview.get("shop_name") or preview.get("name") or "",
-                        "address": preview.get("address") or "",
+                    st.session_state[f"wish_pending_save_{trip_id}"] = {
+                        "name": spot_name,
+                        "category": quick_cat,
+                        "area": spot_area,
+                        "address": spot_addr,
+                        "url": spot_url,
+                        "memo": " / ".join(memo_parts),
+                        "post_text": parsed.get("post_text") or "",
+                        "source_platform": parsed.get("source_platform") or "SNS",
                     }
+                    # Reset confirmation widget keys so fresh parse values populate them
+                    for k_pfx in ("pc_name_", "pc_area_", "pc_addr_", "pc_url_", "pc_memo_"):
+                        st.session_state.pop(f"{k_pfx}{trip_id}", None)
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+        pending = st.session_state.get(f"wish_pending_save_{trip_id}")
+        if isinstance(pending, dict):
+            with st.container(border=True):
+                p_lbl = pending.get("source_platform") or "SNS"
+                st.markdown(f"**保存前の確認・修正（{p_lbl}）**")
+                if not pending.get("post_text") and p_lbl in ("Instagram", "X"):
+                    st.warning(
+                        f"{p_lbl} 側のアクセス制限によりURLのみから本文を取得できませんでした。"
+                        "必要に応じて下で直接入力するか、投稿のキャプション文も一緒に貼り付けて再読み込みしてください。"
+                    )
+                elif pending.get("post_text"):
+                    st.caption(f"取得した投稿内容: {pending['post_text']}")
+
+                pc1, pc2 = st.columns([2, 1])
+                c_name = pc1.text_input(
+                    "スポット / 店名*",
+                    value=pending.get("name") or "",
+                    key=f"pc_name_{trip_id}",
+                )
+                c_area = pc2.text_input(
+                    "エリア",
+                    value=pending.get("area") or "",
+                    key=f"pc_area_{trip_id}",
+                )
+                c_addr = st.text_input(
+                    "住所（Googleマップ検索で優先）",
+                    value=pending.get("address") or "",
+                    placeholder="例: 東京都渋谷区神南1-2-3",
+                    key=f"pc_addr_{trip_id}",
+                )
+                pc3, pc4 = st.columns([1.4, 1.6])
+                c_url = pc3.text_input(
+                    "URL",
+                    value=pending.get("url") or "",
+                    key=f"pc_url_{trip_id}",
+                )
+                c_memo = pc4.text_input(
+                    "メモ",
+                    value=pending.get("memo") or "",
+                    key=f"pc_memo_{trip_id}",
+                )
+
+                preview_gmap = _build_wishlist_google_maps_url(
+                    {"name": c_name, "address": c_addr}
                 )
                 if preview_gmap:
-                    st.link_button("Googleマップで検索", preview_gmap)
+                    st.link_button("Googleマップで場所を確認", preview_gmap)
+
+                cb_save, cb_cancel = st.columns(2)
+                if cb_save.button(
+                    "この内容で保存する",
+                    type="primary",
+                    key=f"confirm_save_wish_btn_{trip_id}",
+                    use_container_width=True,
+                ):
+                    if not c_name.strip():
+                        st.error("スポット / 店名を入力してください。")
+                    else:
+                        final_memo_parts = []
+                        if c_addr.strip():
+                            final_memo_parts.append(f"住所: {c_addr.strip()}")
+                        if c_memo.strip():
+                            final_memo_parts.append(c_memo.strip())
+                        try:
+                            client.create_wish_item(
+                                trip_id,
+                                {
+                                    "name": c_name.strip(),
+                                    "category": pending.get("category") or quick_cat,
+                                    "budget_tier": "安い",
+                                    "area": c_area.strip(),
+                                    "estimated_cost": 0,
+                                    "url": c_url.strip(),
+                                    "assigned_day": None,
+                                    "memo": " / ".join(final_memo_parts),
+                                },
+                            )
+                            st.session_state.pop(f"wish_pending_save_{trip_id}", None)
+                            st.success(f"「{c_name.strip()}」をウィッシュリストに保存しました！")
+                            st.rerun()
+                        except ApiClientError as exc:
+                            st.error(str(exc))
+
+                if cb_cancel.button(
+                    "キャンセル",
+                    key=f"cancel_save_wish_btn_{trip_id}",
+                    use_container_width=True,
+                ):
+                    st.session_state.pop(f"wish_pending_save_{trip_id}", None)
+                    st.rerun()
 
     day_options = [None] + list(range(1, total_days + 1))
-    has_preview = isinstance(st.session_state.get(f"wish_parsed_preview_{trip_id}"), dict)
-    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=has_preview):
+    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=False):
         with st.form(f"create_wish_form_{trip_id}"):
             c1, c2, c3 = st.columns([2, 1, 1])
             w_name = c1.text_input(
