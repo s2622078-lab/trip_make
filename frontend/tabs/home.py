@@ -810,7 +810,7 @@ def render_home_page(
                 key="home_clear_completed_trip_btn",
                 use_container_width=True,
             ):
-                st.session_state.pop("selected_trip_id", None)
+                st.session_state["selected_trip_id"] = None
                 st.query_params.pop("trip", None)
                 st.query_params.pop("share", None)
                 st.session_state["home_show_trip_edit"] = False
@@ -822,7 +822,7 @@ def render_home_page(
                 key="home_new_trip_btn",
                 use_container_width=True,
             ):
-                st.session_state.pop("selected_trip_id", None)
+                st.session_state["selected_trip_id"] = None
                 st.query_params.pop("trip", None)
                 st.session_state["home_show_trip_edit"] = False
                 st.rerun()
