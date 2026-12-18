@@ -72,21 +72,21 @@ def test_parse_wish_share_text_fetches_instagram_caption_and_extracts_entities()
     assert res["area"] == "東京都"
 
 
-def test_wishlist_google_maps_url_prioritizes_shop_name_over_address() -> None:
+def test_wishlist_google_maps_url_prioritizes_address_over_shop_name() -> None:
     from urllib.parse import quote_plus
     from frontend.tabs.wishlist import _build_wishlist_google_maps_url
 
-    # Both shop name and address -> shop name wins
+    # Both shop name and address -> address wins
     u_both = _build_wishlist_google_maps_url(
         {"name": "スマート珈琲店", "memo": "住所: 京都市中京区三条通寺町東入石橋町14-2"}
     )
-    assert u_both == f"https://www.google.com/maps/search/?api=1&query={quote_plus('スマート珈琲店')}"
+    assert u_both == f"https://www.google.com/maps/search/?api=1&query={quote_plus('京都市中京区三条通寺町東入石橋町14-2')}"
 
-    # Only address (generic placeholder name) -> address is used
-    u_addr = _build_wishlist_google_maps_url(
-        {"name": "SNS保存スポット", "memo": "住所: 大阪府大阪市中央区難波1-7-16"}
+    # Only shop name (no address) -> shop name is used
+    u_name = _build_wishlist_google_maps_url(
+        {"name": "スマート珈琲店", "memo": ""}
     )
-    assert u_addr == f"https://www.google.com/maps/search/?api=1&query={quote_plus('大阪府大阪市中央区難波1-7-16')}"
+    assert u_name == f"https://www.google.com/maps/search/?api=1&query={quote_plus('スマート珈琲店')}"
 
     # Neither -> None
     assert _build_wishlist_google_maps_url({"name": "x.com", "memo": ""}) is None

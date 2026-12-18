@@ -39,17 +39,17 @@ def _extract_address_from_memo(memo: str) -> str:
 
 
 def _build_wishlist_google_maps_url(item: dict[str, Any]) -> str | None:
-    """Build a Google Maps search URL prioritizing shop/spot name over address."""
+    """Build a Google Maps search URL prioritizing address over shop/spot name."""
     raw_name = (item.get("name") or "").strip()
     is_real_name = bool(raw_name) and raw_name.lower() not in _GENERIC_WISH_NAMES and "." not in raw_name
     address = (item.get("address") or "").strip() or _extract_address_from_memo(
         item.get("memo") or ""
     )
 
-    if is_real_name:
-        query = raw_name
-    elif address:
+    if address:
         query = address
+    elif is_real_name:
+        query = raw_name
     else:
         return None
     return f"https://www.google.com/maps/search/?api=1&query={quote_plus(query)}"
@@ -217,7 +217,8 @@ def render_wishlist_tab(
                     st.link_button("Googleマップで検索", preview_gmap)
 
     day_options = [None] + list(range(1, total_days + 1))
-    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=False):
+    has_preview = isinstance(st.session_state.get(f"wish_parsed_preview_{trip_id}"), dict)
+    with st.expander("詳細を指定して追加する（予算感・金額・日程も設定）", expanded=has_preview):
         with st.form(f"create_wish_form_{trip_id}"):
             c1, c2, c3 = st.columns([2, 1, 1])
             w_name = c1.text_input(
@@ -348,6 +349,90 @@ def render_wishlist_tab(
                         if embed_url:
                             with st.expander("Instagramプレビューを表示"):
                                 components.iframe(embed_url, height=460, scrolling=True)
+
+                    with st.expander("内容を編集（店名・住所・エリアなど）", expanded=False):
+                        cur_addr = _extract_address_from_memo(it.get("memo") or "")
+                        cur_memo_body = re.sub(
+                            r"(?:^|\s*/\s*)住所[:：]\s*[^/\n]+", "", it.get("memo") or ""
+                        ).strip(" /")
+                        with st.form(f"edit_wish_form_{it['id']}"):
+                            ec1, ec2, ec3 = st.columns([2, 1, 1])
+                            e_name = ec1.text_input(
+                                "スポット / 店名*",
+                                value=it["name"],
+                                key=f"ew_name_{it['id']}",
+                            )
+                            e_cat = ec2.selectbox(
+                                "カテゴリ",
+                                options=CATEGORIES,
+                                index=CATEGORIES.index(it["category"])
+                                if it["category"] in CATEGORIES
+                                else 0,
+                                key=f"ew_cat_{it['id']}",
+                            )
+                            e_tier = ec3.selectbox(
+                                "予算感",
+                                options=BUDGET_TIERS,
+                                index=BUDGET_TIERS.index(it["budget_tier"])
+                                if it["budget_tier"] in BUDGET_TIERS
+                                else 1,
+                                key=f"ew_tier_{it['id']}",
+                            )
+                            ec4, ec5, ec6 = st.columns([1.2, 1.0, 1.5])
+                            e_area = ec4.text_input(
+                                "エリア",
+                                value=it.get("area") or "",
+                                key=f"ew_area_{it['id']}",
+                            )
+                            e_cost = ec5.number_input(
+                                "概算費用 (円)",
+                                min_value=0,
+                                step=100,
+                                value=int(it.get("estimated_cost") or 0),
+                                key=f"ew_cost_{it['id']}",
+                            )
+                            e_url = ec6.text_input(
+                                "URL",
+                                value=item_url,
+                                key=f"ew_url_{it['id']}",
+                            )
+                            e_addr = st.text_input(
+                                "住所（Googleマップ検索で優先）",
+                                value=cur_addr,
+                                placeholder="例: 東京都渋谷区神南1-2-3",
+                                key=f"ew_addr_{it['id']}",
+                            )
+                            e_memo = st.text_input(
+                                "メモ",
+                                value=cur_memo_body,
+                                key=f"ew_memo_{it['id']}",
+                            )
+                            if st.form_submit_button("変更を保存", type="primary"):
+                                if not e_name.strip():
+                                    st.error("スポット / 店名を入力してください。")
+                                else:
+                                    merged_memo_parts = []
+                                    if e_addr.strip():
+                                        merged_memo_parts.append(f"住所: {e_addr.strip()}")
+                                    if e_memo.strip():
+                                        merged_memo_parts.append(e_memo.strip())
+                                    try:
+                                        client.update_wish_item(
+                                            it["id"],
+                                            {
+                                                "name": e_name.strip(),
+                                                "category": e_cat,
+                                                "budget_tier": e_tier,
+                                                "area": e_area.strip(),
+                                                "estimated_cost": int(e_cost),
+                                                "url": e_url.strip(),
+                                                "memo": " / ".join(merged_memo_parts),
+                                            },
+                                        )
+                                        st.toast(f"「{e_name.strip()}」を更新しました。")
+                                        st.rerun()
+                                    except ApiClientError as exc:
+                                        st.error(str(exc))
 
                 with col_assign:
                     cur_idx = (
