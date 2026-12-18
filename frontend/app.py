@@ -330,6 +330,7 @@ def _render_plan_route_map(trip: dict[str, Any]) -> None:
     deck = pdk.Deck(
         layers=[path_layer, point_layer],
         initial_view_state=view_state,
+        map_provider="mapbox",
         map_style="mapbox://styles/mapbox/streets-v12",
         api_keys={"mapbox": token},
         tooltip={"text": "{name}"},
@@ -472,6 +473,7 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     deck = pdk.Deck(
         layers=layers,
         initial_view_state=_fit_view_state(all_points),
+        map_provider="mapbox",
         map_style="mapbox://styles/mapbox/streets-v12",
         api_keys={"mapbox": token},
         tooltip={"text": "{name}"},
