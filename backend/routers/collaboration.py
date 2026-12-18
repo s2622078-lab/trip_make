@@ -15,6 +15,7 @@ from backend.schemas import (
     TripMemberCreate,
     TripMemberResponse,
     TripMemberUpdate,
+    TripMemberPlanUpdate,
     TripShareInfoResponse,
 )
 
@@ -177,6 +178,26 @@ def update_member(trip_id: int, member_id: int, payload: TripMemberUpdate):
     "/{trip_id}/members/{member_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
+@router.patch(
+    "/{trip_id}/members/{member_id}/plan",
+    response_model=TripMemberResponse,
+)
+def update_member_plan(trip_id: int, member_id: int, payload: TripMemberPlanUpdate):
+    repo = get_repository()
+    _get_trip_or_404(repo, trip_id)
+    if not repo.get_member(trip_id, member_id):
+        raise HTTPException(status_code=404, detail="Member not found")
+    updated = repo.update_member_plan(
+        member_id, payload.model_dump(exclude_unset=True)
+    )
+    raw = updated.get("flight_search_results")
+    if isinstance(raw, str):
+        import json
+        try:
+            updated["flight_search_results"] = json.loads(raw)
+        except Exception:
+            updated["flight_search_results"] = None
+    return updated
 def delete_member(trip_id: int, member_id: int):
     repo = get_repository()
     _get_trip_or_404(repo, trip_id)

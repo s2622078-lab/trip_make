@@ -632,6 +632,14 @@ class ApiClient:
         self.invalidate_tags(f"members:{trip_id}", f"share_info:{trip_id}")
         return res
 
+    def update_member_plan(
+        self, trip_id: int, member_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        res = self._request(
+            "PATCH", f"/api/trips/{trip_id}/members/{member_id}/plan", json=payload
+        )
+        self.invalidate_tags(f"members:{trip_id}", f"share_info:{trip_id}")
+        return res
     def delete_member(self, trip_id: int, member_id: int) -> None:
         self._request("DELETE", f"/api/trips/{trip_id}/members/{member_id}")
         self.invalidate_tags(f"members:{trip_id}", f"share_info:{trip_id}")
