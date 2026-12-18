@@ -697,18 +697,22 @@ def _render_back_home_bar(title: str | None = None, key_suffix: str = "sub") -> 
 def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
     """旅行データ未作成のまま計画・Wishへ進んだ場合に、デフォルトの旅行データを自動作成する."""
     today = date.today()
-    created = client.create_trip(
-        {
-            "title": "マイゆる旅",
-            "origin": "",
-            "destination": "",
-            "start_window": (today + timedelta(days=14)).isoformat(),
-            "end_window": (today + timedelta(days=28)).isoformat(),
-            "nights": 2,
-            "must_include_date": None,
-            "budget": 50000,
-        }
-    )
+    try:
+        created = client.create_trip(
+            {
+                "title": "マイゆる旅",
+                "origin": "",
+                "destination": "",
+                "start_window": (today + timedelta(days=14)).isoformat(),
+                "end_window": (today + timedelta(days=28)).isoformat(),
+                "nights": 2,
+                "must_include_date": None,
+                "budget": 50000,
+            }
+        )
+    except ApiClientError as exc:
+        st.error(f"旅行データの作成に失敗しました: {exc}")
+        st.stop()
     _register_known_share_id(created.get("share_code") or created.get("share_id"))
     st.session_state["selected_trip_id"] = created["id"]
     _sync_query_params({created["id"]: created})
