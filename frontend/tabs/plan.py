@@ -439,7 +439,17 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             ch["google_flights_url"],
                             use_container_width=True,
                         )
-            for idx, opt in enumerate(rec["transport_options"]):
+            use_plane_now = bool(st.session_state.get(f"tm_plane_{trip_id}", True))
+            use_other_now = bool(st.session_state.get(f"tm_other_{trip_id}", True))
+            filtered_transport_opts = [
+                opt
+                for opt in rec["transport_options"]
+                if (opt.get("booking_type") == "飛行機" and use_plane_now)
+                or (opt.get("booking_type") != "飛行機" and use_other_now)
+            ]
+            if not filtered_transport_opts:
+                st.info("「対象の移動手段」で飛行機またはそれ以外の少なくとも1つを選択してください。")
+            for idx, opt in enumerate(filtered_transport_opts):
                 opt_url, opt_label = _build_autofilled_transport_url(
                     opt["mode"],
                     opt["search_url"],
