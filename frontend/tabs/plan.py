@@ -355,8 +355,8 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
     has_transport = "transport" in cats
     has_lodging = "lodging" in cats
 
-    saved_flights = trip.get("flight_search_results") or st.session_state.get(
-        f"fs_last_result_{trip_id}"
+    saved_flights = st.session_state.get(f"fs_last_result_{trip_id}") or trip.get(
+        "flight_search_results"
     )
     saved_hotel_search = (
         saved_flights.get("hotel_search") if isinstance(saved_flights, dict) else None
@@ -791,8 +791,8 @@ def _build_autofilled_lodging_urls(
 def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> None:
     """Render SerpApi Google Flights & Hotels conditional search inside 最安値の移動方法・宿 自動提案."""
     trip_id = trip["id"]
-    saved_results = trip.get("flight_search_results") or st.session_state.get(
-        f"fs_last_result_{trip_id}"
+    saved_results = st.session_state.get(f"fs_last_result_{trip_id}") or trip.get(
+        "flight_search_results"
     )
     saved_hotel_search = (
         saved_results.get("hotel_search") if isinstance(saved_results, dict) else None
