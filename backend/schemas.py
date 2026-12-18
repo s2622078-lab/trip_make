@@ -458,6 +458,44 @@ class SyncSummaryResponse(BaseModel):
     share_ids: list[str]
 
 
+# --- Authentication ---
+
+
+class AuthUserResponse(BaseModel):
+    id: int | str
+    username: str
+    display_name: str
+    created_at: str = ""
+
+
+class AuthRegisterRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    display_name: str = Field(default="", max_length=60)
+    claim_share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    claim_share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthClaimTripsRequest(BaseModel):
+    share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthSessionResponse(BaseModel):
+    token: str
+    user: AuthUserResponse
+    share_codes: list[str] = Field(default_factory=list)
+
+
+class AuthMeResponse(BaseModel):
+    user: AuthUserResponse
+    share_codes: list[str] = Field(default_factory=list)
+
+
 # --- Flight Search (SerpApi) ---
 
 
