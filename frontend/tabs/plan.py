@@ -373,24 +373,19 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
         expanded=not (has_transport and has_lodging) or has_saved_flights or has_saved_transit or has_saved_hotels,
     ):
         with st.container(border=True):
-            c1, c2, c3 = st.columns([1.4, 1.8, 1.2])
-            c1.metric("最安セット目安（移動＋宿）", f"¥{rec['cheapest_combo_total']:,}")
+            c1, c2 = st.columns([2.2, 1.2])
             dist_txt = f" | 直線距離 約{rec['distance_km']}km" if rec.get("distance_km") else ""
-            c2.markdown(
+            c1.markdown(
                 f"**おすすめ日程:** `{rec['recommended_start_date']}` 〜 `{rec['recommended_end_date']}`\n\n"
                 f"理由: {rec['date_reason']}{dist_txt}"
             )
             if rec["budget"] > 0:
-                rem_c = rec["remaining_after_combo"]
-                c3.metric(
-                    "最安セット後の残り予算",
-                    f"¥{rem_c:,}",
-                    delta="予算内" if rem_c >= 0 else f"¥{abs(rem_c):,} 超過",
-                    delta_color="normal" if rem_c >= 0 else "inverse",
-                )
+                c2.metric("設定中の総予算", f"¥{rec['budget']:,}")
             else:
-                c3.caption("総予算未設定")
-            st.caption(rec["disclaimer"])
+                c2.caption("総予算未設定")
+            st.caption(
+                "検索条件に連動したリンクから実際の空席・空室価格を確認できます。実価格を取得する場合は上の「条件付き最安検索」を実行してください。"
+            )
 
         st.divider()
         _render_flight_search_section(client, trip)
@@ -446,7 +441,6 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             use_container_width=True,
                         )
             for idx, opt in enumerate(rec["transport_options"]):
-                badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
                 opt_url, opt_label = _build_autofilled_transport_url(
                     opt["mode"],
                     opt["search_url"],
@@ -456,12 +450,8 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                     link_end_d,
                 )
                 with st.container(border=True):
-                    st.markdown(f"**{badge} | {opt['mode']}**")
-                    st.markdown(
-                        f"往復目安 **¥{opt['estimated_cost']:,}**"
-                        f"（¥{opt['min_cost']:,} 〜 ¥{opt['max_cost']:,}） | {opt['duration_hint']}"
-                    )
-                    st.caption(opt["reason"])
+                    st.markdown(f"**{opt['mode']}**")
+                    st.caption(f"{opt['duration_hint']} | {opt['reason']}")
                     b1, b2 = st.columns(2)
                     b1.link_button(opt_label, opt_url, use_container_width=True)
                     if b2.button(
@@ -475,7 +465,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                 {
                                     "type": opt["booking_type"],
                                     "title": opt["suggested_title"],
-                                    "cost": opt["estimated_cost"],
+                                    "cost": 0,
                                     "booking_url": opt_url,
                                     "memo": opt["reason"],
                                     "date": link_start_d.isoformat(),
@@ -533,12 +523,12 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             except ApiClientError as exc:
                                 st.error(str(exc))
             for idx, opt in enumerate(rec["lodging_options"]):
-                badge = "最安" if opt["is_cheapest"] else f"候補 #{idx + 1}"
+                is_wish = opt.get("source") == "wishlist"
+                reg_cost = int(opt["total_cost"]) if is_wish else 0
                 with st.container(border=True):
-                    st.markdown(f"**{badge} | {opt['style']}**")
-                    st.markdown(
-                        f"合計目安 **¥{opt['total_cost']:,}**（1泊あたり約 ¥{opt['per_night_cost']:,}）"
-                    )
+                    st.markdown(f"**{opt['style']}**")
+                    if is_wish:
+                        st.markdown(f"Wish登録金額: **¥{opt['total_cost']:,}**")
                     st.caption(opt["reason"])
                     b1, b2, b3 = st.columns([1, 1, 1.1])
                     b1.link_button(
@@ -558,7 +548,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                 {
                                     "type": "宿",
                                     "title": opt["suggested_title"],
-                                    "cost": opt["total_cost"],
+                                    "cost": reg_cost,
                                     "booking_url": autofilled_lodging_urls["rakuten_travel"],
                                     "memo": opt["reason"],
                                     "date": link_start_d.isoformat(),
