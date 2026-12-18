@@ -14,6 +14,7 @@ from backend.schemas import (
     TripCommentResponse,
     TripJoinRequest,
     TripJoinResponse,
+    TripLeaveRequest,
     TripMemberCreate,
     TripMemberResponse,
     TripMemberUpdate,
@@ -105,6 +106,29 @@ def join_trip(
         if trip_code:
             repo.add_user_share_codes(current_user["id"], [trip_code])
     return {"trip": trip, "member": member}
+
+
+@router.post("/{trip_id}/leave", status_code=status.HTTP_204_NO_CONTENT)
+def leave_trip(
+    trip_id: int,
+    payload: TripLeaveRequest | None = None,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
+    repo = get_repository()
+    trip = _get_trip_or_404(repo, trip_id)
+
+    if current_user is not None:
+        trip_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if trip_code:
+            repo.remove_user_share_code(current_user["id"], trip_code)
+
+    req_name = (payload.member_name.strip() if payload else "") or (
+        (current_user.get("display_name") or "").strip() if current_user else ""
+    )
+    if req_name:
+        existing_member = repo.get_member_by_name(trip_id, req_name)
+        if existing_member is not None:
+            repo.delete_member(existing_member["id"])
 
 
 @router.get("/{trip_id}/share", response_model=TripShareInfoResponse)

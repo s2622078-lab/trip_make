@@ -1013,6 +1013,18 @@ class SqliteRepository:
                         )
         return self.list_user_share_codes(user_id)
 
+    def remove_user_share_code(
+        self, user_id: int | str, share_code: str
+    ) -> list[str]:
+        clean = (share_code or "").strip().upper()
+        if clean:
+            with db_session() as conn:
+                conn.execute(
+                    "DELETE FROM user_trips WHERE user_id = ? AND UPPER(share_code) = ?",
+                    (int(user_id), clean),
+                )
+        return self.list_user_share_codes(user_id)
+
 
 class SupabaseRepository:
     """Supabase PostgreSQL (PostgREST) + Supabase Storage implementation."""
@@ -2044,6 +2056,34 @@ class SupabaseRepository:
                         json_body={"user_id": int(user_id), "share_code": vc},
                         prefer="resolution=merge-duplicates,return=representation",
                     )
+        return self.list_user_share_codes(user_id)
+
+    def remove_user_share_code(
+        self, user_id: int | str, share_code: str
+    ) -> list[str]:
+        clean = (share_code or "").strip().upper()
+        if not clean:
+            return self.list_user_share_codes(user_id)
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            ukey = user_id[5:]
+            user = self._read_storage_json(self._user_storage_key(ukey))
+            if user is not None:
+                user["share_codes"] = [
+                    str(c).strip().upper()
+                    for c in (user.get("share_codes") or [])
+                    if str(c).strip().upper() != clean
+                ]
+                self._write_storage_json(self._user_storage_key(ukey), user)
+            return self.list_user_share_codes(user_id)
+        try:
+            self._rest(
+                "DELETE",
+                "user_trips",
+                params={"user_id": f"eq.{user_id}", "share_code": f"eq.{clean}"},
+            )
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
         return self.list_user_share_codes(user_id)
 
 

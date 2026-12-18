@@ -62,6 +62,65 @@ def open_delete_trip_dialog(
         st.rerun()
 
 
+@st.dialog("計画から抜ける確認")
+def open_leave_trip_dialog(
+    client: ApiClient,
+    trip: dict[str, Any],
+    member_name: str,
+    on_left: Callable[[], None],
+) -> None:
+    """Show a modal confirmation dialog before leaving a shared trip without deleting it."""
+    tid = trip["id"]
+    st.warning(
+        f"「{trip['title']}」から抜けると、自分の旅行一覧からこの計画が非表示になり、メンバー一覧からも外れます。"
+    )
+    st.caption(
+        "旅行計画のデータ自体は削除されないため、他のメンバーは引き続き閲覧・編集できます。参加コードがあれば後から再参加できます。"
+    )
+    c_yes, c_no = st.columns(2)
+    if c_yes.button(
+        "はい、計画から抜ける",
+        key=f"modal_leave_yes_{tid}",
+        type="primary",
+        use_container_width=True,
+    ):
+        try:
+            client.leave_trip(tid, member_name=member_name)
+            share_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+            if share_code and "known_share_ids" in st.session_state:
+                remaining = [
+                    s
+                    for s in st.session_state["known_share_ids"]
+                    if s.upper() != share_code
+                ]
+                st.session_state["known_share_ids"] = remaining
+                if st.session_state.get("_is_isolated_mode") or st.session_state.get("_is_cloud_mode"):
+                    if remaining and not st.session_state.get("auth_user"):
+                        st.query_params["shares"] = ",".join(remaining)
+                    else:
+                        st.query_params.pop("shares", None)
+            if st.session_state.get("selected_trip_id") == tid:
+                st.session_state.pop("selected_trip_id", None)
+                st.session_state["_cleared_active_trip"] = True
+                st.query_params.pop("trip", None)
+                st.query_params.pop("share", None)
+            if st.session_state.get("summary_editing_trip_id") == tid:
+                st.session_state.pop("summary_editing_trip_id", None)
+                st.query_params.pop("summary_trip", None)
+            st.session_state.pop("_synced_cookie_state", None)
+            st.toast(f"「{trip['title']}」から抜けました。")
+            on_left()
+        except ApiClientError as exc:
+            st.error(str(exc))
+
+    if c_no.button(
+        "キャンセル",
+        key=f"modal_leave_no_{tid}",
+        use_container_width=True,
+    ):
+        st.rerun()
+
+
 @st.dialog("写真の一括削除確認")
 def open_delete_photos_dialog(
     client: ApiClient,
