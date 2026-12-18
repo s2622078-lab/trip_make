@@ -429,3 +429,68 @@ def test_home_title_and_notion_gallery_cards_with_photos(isolated_api: TestClien
     assert "11/11 札幌" in rendered_md
     assert "data:image/jpeg;base64," in rendered_md
     assert "tm-new-slot-card" in rendered_md
+
+
+def test_plan_best_and_other_dates_below_budget_box(isolated_api: TestClient) -> None:
+    trip = isolated_api.post(
+        "/api/trips",
+        json={
+            "title": "沖縄最安比較テスト",
+            "origin": "東京",
+            "destination": "沖縄",
+            "start_window": "2026-10-01",
+            "end_window": "2026-10-07",
+            "nights": 2,
+            "budget": 60000,
+        },
+    ).json()
+    tid = trip["id"]
+
+    # Record real prices for two date candidates so 10/05-10/07 is clearly cheapest
+    isolated_api.put(
+        f"/api/trips/{tid}/date-candidates",
+        json={
+            "start_date": "2026-10-02",
+            "end_date": "2026-10-04",
+            "transport_cost": 32000,
+            "lodging_cost": 18000,
+            "memo": "金曜発",
+        },
+    )
+    isolated_api.put(
+        f"/api/trips/{tid}/date-candidates",
+        json={
+            "start_date": "2026-10-05",
+            "end_date": "2026-10-07",
+            "transport_cost": 16000,
+            "lodging_cost": 10000,
+            "memo": "月曜発最安",
+        },
+    )
+
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+    at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+    at.button(key="home_go_plan_btn").click().run()
+    assert not at.exception
+
+    plan_md = "\n".join(m.value for m in at.markdown)
+    assert "1番いい日程（最安おすすめ）" in plan_md
+    assert "2026/10/05(月)" in plan_md
+    assert "¥26,000" in plan_md
+    assert "最高値の日程より ¥24,000 お得" in plan_md
+    assert "10/2(金)〜10/4(日)" in plan_md
+    assert "¥50,000" in plan_md
+
+    # Confirm the #1 cheapest date directly from the big card
+    at.button(key=f"best_date_confirm_btn_{tid}").click().run()
+    assert not at.exception
+    updated_trip = isolated_api.get(f"/api/trips/{tid}").json()
+    assert updated_trip["confirmed_start_date"] == "2026-10-05"
+    assert at.button(key=f"best_date_confirm_btn_{tid}").label == "確定済み"
+
+    # Switch confirmation to one of the compact other-date cards
+    at.button(key=f"other_date_conf_{tid}_2026-10-02").click().run()
+    assert not at.exception
+    switched_trip = isolated_api.get(f"/api/trips/{tid}").json()
+    assert switched_trip["confirmed_start_date"] == "2026-10-02"
