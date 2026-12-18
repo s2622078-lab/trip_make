@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import base64
 import html
-import math
 import json
+import math
 import os
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pydeck as pdk
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
+
+try:
+    import extra_streamlit_components as stx
+except ImportError:  # pragma: no cover
+    stx = None
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -535,16 +540,38 @@ def _is_isolated_session_mode(is_cloud_mode: bool) -> bool:
 
 
 _VALID_SHARE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+COOKIE_EXPIRE_DAYS = 30
 
 
-def _read_cookie(name: str) -> str:
-    """Safely read a browser cookie via st.context.cookies (returns '' in AppTest/unsupported contexts)."""
+def _get_cookie_manager() -> Any | None:
+    """Initialize extra-streamlit-components CookieManager (skipped in default pytest runs)."""
+    if stx is None:
+        return None
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(
+        "TRIP_MAKE_ENABLE_COOKIE_MANAGER"
+    ):
+        return None
+    try:
+        return stx.CookieManager(key="tm_cookie_manager")
+    except Exception:
+        return None
+
+
+def _read_cookie(name: str, cookie_manager: Any | None = None) -> str:
+    """Read a cookie from CookieManager first, falling back to st.context.cookies."""
+    if cookie_manager is not None:
+        try:
+            val = cookie_manager.get(name)
+            if isinstance(val, str) and val.strip():
+                return unquote(val.strip())
+        except Exception:
+            pass
     try:
         cookies = getattr(st.context, "cookies", None)
         if cookies is not None:
             val = cookies.get(name, "")
-            if isinstance(val, str):
-                return val.strip()
+            if isinstance(val, str) and val.strip():
+                return unquote(val.strip())
     except Exception:
         pass
     return ""
@@ -559,41 +586,40 @@ def _parse_share_codes_csv(raw: str) -> list[str]:
     return codes
 
 
-def _persist_share_cookies(
-    known_share_ids: list[str], selected_share_code: str
+def _persist_session_cookies(
+    cookie_manager: Any | None,
+    known_share_ids: list[str],
+    selected_share_code: str,
+    member_name: str,
 ) -> None:
-    """Persist allowed share codes & active selection in browser cookies across reloads."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
+    """Persist login member name, allowed share codes, and last opened trip with expires_at."""
+    if cookie_manager is None:
         return
     shares_csv = ",".join(known_share_ids)
-    state_sig = (shares_csv, selected_share_code)
+    clean_member = member_name.strip() or "自分"
+    state_sig = (shares_csv, selected_share_code, clean_member)
     if st.session_state.get("_synced_cookie_state") == state_sig:
         return
     st.session_state["_synced_cookie_state"] = state_sig
 
-    shares_js = json.dumps(shares_csv)
-    selected_js = json.dumps(selected_share_code)
-    components.html(
-        f"""
-        <script>
-          (function() {{
-            var maxAge = 60 * 60 * 24 * 365;
-            var c1 = "tm_share_ids=" + encodeURIComponent({shares_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
-            var c2 = "tm_selected_share=" + encodeURIComponent({selected_js}) + "; path=/; max-age=" + maxAge + "; SameSite=Lax";
-            try {{
-              window.parent.document.cookie = c1;
-              window.parent.document.cookie = c2;
-            }} catch (e) {{}}
-            try {{
-              document.cookie = c1;
-              document.cookie = c2;
-            }} catch (e) {{}}
-          }})();
-        </script>
-        """,
-        height=0,
-        width=0,
+    expires_at = datetime.now() + timedelta(days=COOKIE_EXPIRE_DAYS)
+    cookie_pairs = (
+        ("tm_share_ids", shares_csv, "set_tm_share_ids"),
+        ("tm_selected_share", selected_share_code, "set_tm_selected_share"),
+        ("tm_member_name", clean_member, "set_tm_member_name"),
     )
+    for cname, cval, ckey in cookie_pairs:
+        try:
+            cookie_manager.set(
+                cname,
+                cval,
+                key=ckey,
+                path="/",
+                expires_at=expires_at,
+                same_site="lax",
+            )
+        except Exception:
+            pass
 
 
 def _register_known_share_id(share_id: str | None) -> None:
@@ -867,11 +893,20 @@ def _render_trip_hero(
 
 def main() -> None:
     client = ApiClient()
+    cookie_manager = _get_cookie_manager()
     _pull_browser_history_changes()
 
     st.session_state.setdefault("plan_section", "bookings")
     st.session_state.setdefault("booking_category", "transport")
-    st.session_state.setdefault("current_member_name", "自分")
+    cookie_member = _read_cookie("tm_member_name", cookie_manager)
+    if "current_member_name" not in st.session_state:
+        st.session_state["current_member_name"] = cookie_member or "自分"
+    elif (
+        cookie_member
+        and st.session_state.get("current_member_name") == "自分"
+        and not st.session_state.get("_member_name_edited")
+    ):
+        st.session_state["current_member_name"] = cookie_member
     if st.session_state["current_page"] not in VALID_PAGES:
         st.session_state["current_page"] = PAGE_HOME
 
@@ -889,17 +924,14 @@ def main() -> None:
     client.sync_revisions()
 
     if "known_share_ids" not in st.session_state:
-        from urllib.parse import unquote
-
-        initial_ids: list[str] = []
-        for raw_src in (
-            unquote(_read_cookie("tm_share_ids")),
-            st.query_params.get("shares", ""),
-        ):
-            for code in _parse_share_codes_csv(raw_src):
-                if code not in initial_ids:
-                    initial_ids.append(code)
-        st.session_state["known_share_ids"] = initial_ids
+        st.session_state["known_share_ids"] = []
+    # Merge cookies & query params on every pass (CookieManager populates asynchronously on 2nd pass)
+    for raw_src in (
+        _read_cookie("tm_share_ids", cookie_manager),
+        st.query_params.get("shares", ""),
+    ):
+        for code in _parse_share_codes_csv(raw_src):
+            _register_known_share_id(code)
 
     incoming_share = st.query_params.get("share", "").strip()
     qp_trip_raw = (st.query_params.get("trip") or "").strip()
@@ -939,9 +971,7 @@ def main() -> None:
         if qp_trip_raw and qp_trip_raw.isdigit() and int(qp_trip_raw) in trip_map:
             st.session_state["selected_trip_id"] = int(qp_trip_raw)
         else:
-            from urllib.parse import unquote
-
-            cookie_selected = unquote(_read_cookie("tm_selected_share")).strip().upper()
+            cookie_selected = _read_cookie("tm_selected_share", cookie_manager).strip().upper()
             target_code = incoming_share.upper() or cookie_selected
             if target_code:
                 matched_trip = next(
@@ -966,7 +996,7 @@ def main() -> None:
         st.query_params.pop("trip", None)
 
     if is_isolated_mode:
-        # Keep URL query params & browser cookies synchronized on every render so page reloads never lose plans.
+        # Keep URL query params & expires_at cookies synchronized so closing/reopening tabs restores login & trip.
         _sync_query_params(trip_map, is_cloud_mode=True)
         selected_code = ""
         if selected_id is not None and selected_id in trip_map:
@@ -975,13 +1005,16 @@ def main() -> None:
                 or trip_map[selected_id].get("share_id")
                 or ""
             ).strip()
-        _persist_share_cookies(
+        _persist_session_cookies(
+            cookie_manager,
             st.session_state.get("known_share_ids", []),
             selected_code,
+            st.session_state.get("current_member_name", "自分"),
         )
 
     with st.sidebar:
         _render_sidebar_home_button()
+        st.caption(f"ログイン中: {st.session_state.get('current_member_name', '自分')}")
         if is_cloud_mode:
             st.caption("保存先: Supabaseクラウド同期")
             if st.button(
