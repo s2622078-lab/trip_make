@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import os
 import socket
 from datetime import date, datetime, timedelta
-import os
 from typing import Any, Callable
 
 import streamlit as st
@@ -1332,6 +1332,325 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 )
 
 
+def _format_short_ja_date(iso_str: str) -> str:
+    d = date.fromisoformat(iso_str)
+    return f"{d.month}/{d.day}({_WEEKDAY_JA[d.weekday()]})"
+
+
+def _build_ranked_date_rows(
+    client: ApiClient,
+    trip: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Combine date patterns, registered prices, SerpApi flight results, and weekday estimates."""
+    trip_id = trip["id"]
+    patterns = client.get_date_patterns(trip_id)
+    try:
+        rec = client.get_recommendations(trip_id)
+    except ApiClientError:
+        rec = None
+
+    saved_flights = trip.get("flight_search_results")
+    flight_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    if isinstance(saved_flights, dict):
+        for cand in saved_flights.get("candidates") or []:
+            out_d = cand.get("outbound_date")
+            ret_d = cand.get("return_date")
+            if out_d and ret_d and (out_d, ret_d) not in flight_by_pair:
+                flight_by_pair[(out_d, ret_d)] = cand
+
+    base_tr = 0
+    base_lo = 0
+    if isinstance(rec, dict):
+        t_opts = rec.get("transport_options") or []
+        l_opts = rec.get("lodging_options") or []
+        if t_opts:
+            base_tr = int(t_opts[0].get("estimated_cost") or 0)
+        if l_opts:
+            base_lo = int(l_opts[0].get("total_cost") or 0)
+
+    rows: list[dict[str, Any]] = []
+    for pat in patterns:
+        s_iso = pat["start_date"]
+        e_iso = pat["end_date"]
+        nights = int(pat["nights"])
+        s_d = date.fromisoformat(s_iso)
+        weekend_nights = sum(
+            1 for i in range(nights) if (s_d + timedelta(days=i)).weekday() in (4, 5)
+        )
+        f_cand = flight_by_pair.get((s_iso, e_iso))
+
+        if pat.get("has_price") and pat.get("total_cost") is not None:
+            eff_cost: int | None = int(pat["total_cost"])
+            cost_source = "実価格登録"
+            has_actual = True
+        elif f_cand is not None and f_cand.get("lowest_price") is not None:
+            flight_p = int(f_cand["lowest_price"])
+            lo_est = round(base_lo * (1.0 + 0.18 * weekend_nights) / 100) * 100 if base_lo else 0
+            eff_cost = flight_p + lo_est
+            cost_source = f"航空券実測 ¥{flight_p:,}＋宿目安" if lo_est else "航空券実測"
+            has_actual = True
+        elif base_tr or base_lo:
+            tr_est = round(base_tr * (1.0 + 0.12 * weekend_nights) / 100) * 100
+            lo_est = round(base_lo * (1.0 + 0.22 * weekend_nights) / 100) * 100
+            eff_cost = tr_est + lo_est
+            cost_source = "曜日傾向目安"
+            has_actual = False
+        else:
+            eff_cost = None
+            cost_source = "未計測"
+            has_actual = False
+
+        rows.append(
+            {
+                **pat,
+                "weekend_nights": weekend_nights,
+                "effective_cost": eff_cost,
+                "cost_source": cost_source,
+                "has_actual": has_actual,
+            }
+        )
+
+    rows.sort(
+        key=lambda r: (
+            0 if r["has_actual"] else 1,
+            r["effective_cost"] if r["effective_cost"] is not None else 10**12,
+            r["weekend_nights"],
+            r["start_date"],
+        )
+    )
+    for rank_idx, row in enumerate(rows, start=1):
+        row["rank"] = rank_idx
+    return rows
+
+
+def _render_best_and_other_dates_section(client: ApiClient, trip: dict[str, Any]) -> None:
+    """Render the #1 cheapest date prominently and other candidate dates compactly below the budget box."""
+    trip_id = trip["id"]
+    try:
+        rows = _build_ranked_date_rows(client, trip)
+    except ApiClientError as exc:
+        st.error(str(exc))
+        return
+
+    if not rows:
+        st.info(
+            "現在の探索期間・泊数に一致する日程候補がありません。"
+            "上の「旅行の条件を設定・変更」から期間や泊数を見直してください。"
+        )
+        return
+
+    best = rows[0]
+    best_cost = best.get("effective_cost")
+    priced_vals = [int(r["effective_cost"]) for r in rows if r.get("effective_cost") is not None]
+    max_cost = max(priced_vals) if priced_vals else None
+    savings = (
+        max_cost - best_cost
+        if (max_cost is not None and best_cost is not None and max_cost > best_cost)
+        else 0
+    )
+
+    best_range = f"{_format_ja_date(best['start_date'])} 〜 {_format_ja_date(best['end_date'])}"
+    cost_txt = f"¥{best_cost:,}" if best_cost is not None else "価格未入力"
+    savings_txt = f"最高値の日程より ¥{savings:,} お得" if savings > 0 else "探索期間内で最安候補"
+    wk_note = (
+        "金曜・土曜泊なし（平日中心）"
+        if best["weekend_nights"] == 0
+        else f"金曜・土曜泊 {best['weekend_nights']}泊含む"
+    )
+    badge_txt = "1番いい日程（最安おすすめ）・確定中" if best.get("is_confirmed") else "1番いい日程（最安おすすめ）"
+    confirmed_other_note = ""
+    if trip.get("confirmed_start_date") and not best.get("is_confirmed"):
+        c_s = trip["confirmed_start_date"]
+        c_e = (date.fromisoformat(c_s) + timedelta(days=int(trip["nights"]))).isoformat()
+        confirmed_other_note = f" ｜ 現在の確定日程: {_format_short_ja_date(c_s)} 〜 {_format_short_ja_date(c_e)}"
+
+    hero_l, hero_r = st.columns([3.4, 1.1], vertical_alignment="center")
+    hero_l.markdown(
+        f"""
+        <div style="background:linear-gradient(135deg,#ECFDF5 0%,#EFF6FF 100%);
+                    border:2px solid #10B981;border-radius:14px;padding:14px 18px;margin:4px 0 8px 0;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+            <span style="background:#059669;color:#FFFFFF;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;">
+              {html.escape(badge_txt)}
+            </span>
+            <span style="font-size:12.5px;color:#047857;font-weight:700;">{html.escape(savings_txt)}</span>
+          </div>
+          <div style="font-size:1.38rem;font-weight:800;color:#0F172A;margin:8px 0 4px 0;line-height:1.25;">
+            {html.escape(best_range)}（{best['nights']}泊{best['nights'] + 1}日）
+          </div>
+          <div style="font-size:0.95rem;color:#334155;">
+            目安合計: <strong style="color:#0F766E;font-size:1.15rem;">{html.escape(cost_txt)}</strong>
+            <span style="font-size:0.84rem;color:#475569;">
+              （{html.escape(best['cost_source'])} / {html.escape(wk_note)}{html.escape(confirmed_other_note)}）
+            </span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if best.get("is_confirmed"):
+        hero_r.button(
+            "確定済み",
+            key=f"best_date_confirm_btn_{trip_id}",
+            disabled=True,
+            use_container_width=True,
+        )
+    else:
+        if hero_r.button(
+            "この日程で確定",
+            key=f"best_date_confirm_btn_{trip_id}",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                client.update_trip(trip_id, {"confirmed_start_date": best["start_date"]})
+                st.toast(f"日程を {best['start_date']} 〜 {best['end_date']} で確定しました！")
+                st.rerun()
+            except ApiClientError as exc:
+                st.error(str(exc))
+
+    other_rows = rows[1:]
+    if other_rows:
+        st.caption(f"他の候補日程（安い順・全{len(rows)}件）")
+        preview_others = other_rows[:4]
+        cols = st.columns(len(preview_others), gap="small")
+        for col, row in zip(cols, preview_others):
+            s_iso = row["start_date"]
+            e_iso = row["end_date"]
+            r_cost = row.get("effective_cost")
+            is_conf = bool(row.get("is_confirmed"))
+            border_css = "2px solid #3B82F6" if is_conf else "1px solid #E2E8F0"
+            bg_css = "#EFF6FF" if is_conf else "#FFFFFF"
+            wk_lbl = "平日のみ" if row["weekend_nights"] == 0 else f"金土{row['weekend_nights']}泊"
+            diff_txt = (
+                f"+¥{r_cost - best_cost:,}"
+                if (r_cost is not None and best_cost is not None and r_cost > best_cost)
+                else ""
+            )
+            cost_line = f"¥{r_cost:,}" if r_cost is not None else "未入力"
+            date_lbl = f"{_format_short_ja_date(s_iso)}〜{_format_short_ja_date(e_iso)}"
+            rank_tag = f"#{row['rank']} 確定中" if is_conf else f"#{row['rank']}"
+
+            with col:
+                st.markdown(
+                    f"""
+                    <div style="border:{border_css};background:{bg_css};border-radius:10px;
+                                padding:8px 10px;margin-bottom:4px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;
+                                  font-size:11px;color:#64748B;margin-bottom:2px;">
+                        <strong style="color:#334155;">{html.escape(rank_tag)}</strong>
+                        <span>{html.escape(wk_lbl)}</span>
+                      </div>
+                      <div style="font-size:0.84rem;font-weight:700;color:#0F172A;white-space:nowrap;
+                                  overflow:hidden;text-overflow:ellipsis;">
+                        {html.escape(date_lbl)}
+                      </div>
+                      <div style="font-size:0.8rem;color:#0F766E;font-weight:700;margin-top:2px;">
+                        {html.escape(cost_line)}
+                        <span style="font-weight:400;font-size:11px;color:#64748B;">{html.escape(diff_txt)}</span>
+                      </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if is_conf:
+                    st.button(
+                        "確定中",
+                        key=f"other_date_conf_{trip_id}_{s_iso}",
+                        disabled=True,
+                        use_container_width=True,
+                    )
+                else:
+                    if st.button(
+                        "この日程に確定",
+                        key=f"other_date_conf_{trip_id}_{s_iso}",
+                        use_container_width=True,
+                    ):
+                        try:
+                            client.update_trip(trip_id, {"confirmed_start_date": s_iso})
+                            st.toast(f"日程を {s_iso} 〜 {e_iso} で確定しました！")
+                            st.rerun()
+                        except ApiClientError as exc:
+                            st.error(str(exc))
+
+    with st.expander(f"すべての候補日程（全{len(rows)}件）を見る・実価格を入力", expanded=False):
+        for row in rows:
+            s_iso = row["start_date"]
+            e_iso = row["end_date"]
+            r_cost = row.get("effective_cost")
+            price_str = f"¥{r_cost:,}（{row['cost_source']}）" if r_cost is not None else "価格未入力"
+            wk_lbl = "平日中心" if row["weekend_nights"] == 0 else f"金土{row['weekend_nights']}泊"
+            r1, r2, r3 = st.columns([2.2, 1.3, 1.0])
+            r1.markdown(
+                f"**#{row['rank']}** `{_format_ja_date(s_iso)}` 〜 `{_format_ja_date(e_iso)}`（{wk_lbl}）"
+            )
+            r2.markdown(f"**{price_str}**")
+            if row.get("is_confirmed"):
+                r3.button(
+                    "確定中",
+                    key=f"all_date_conf_{trip_id}_{s_iso}",
+                    disabled=True,
+                    use_container_width=True,
+                )
+            elif r3.button(
+                "確定する",
+                key=f"all_date_conf_{trip_id}_{s_iso}",
+                use_container_width=True,
+            ):
+                try:
+                    client.update_trip(trip_id, {"confirmed_start_date": s_iso})
+                    st.toast(f"日程を {s_iso} 〜 {e_iso} で確定しました！")
+                    st.rerun()
+                except ApiClientError as exc:
+                    st.error(str(exc))
+
+            urls = row["search_urls"]
+            lc = st.columns(4)
+            lc[0].link_button("Google Flights", urls["google_flights"], use_container_width=True)
+            lc[1].link_button("Skyscanner", urls["skyscanner"], use_container_width=True)
+            lc[2].link_button("楽天トラベル", urls["rakuten_travel"], use_container_width=True)
+            lc[3].link_button("Google Hotels", urls["google_hotels"], use_container_width=True)
+
+            with st.form(f"inline_date_price_{trip_id}_{s_iso}"):
+                pc1, pc2, pc3, pc4 = st.columns([1.0, 1.0, 1.6, 1.0])
+                t_in = pc1.number_input(
+                    "交通費(円)",
+                    min_value=0,
+                    step=500,
+                    value=int(row["transport_cost"] or 0),
+                    key=f"id_t_{trip_id}_{s_iso}",
+                )
+                l_in = pc2.number_input(
+                    "宿代(円)",
+                    min_value=0,
+                    step=500,
+                    value=int(row["lodging_cost"] or 0),
+                    key=f"id_l_{trip_id}_{s_iso}",
+                )
+                m_in = pc3.text_input(
+                    "メモ",
+                    value=row.get("memo") or "",
+                    key=f"id_m_{trip_id}_{s_iso}",
+                )
+                if pc4.form_submit_button("価格を保存", use_container_width=True):
+                    try:
+                        client.upsert_date_candidate(
+                            trip_id,
+                            {
+                                "start_date": s_iso,
+                                "end_date": e_iso,
+                                "transport_cost": int(t_in),
+                                "lodging_cost": int(l_in),
+                                "memo": m_in,
+                            },
+                        )
+                        client.invalidate_tags(f"recommendations:{trip_id}")
+                        st.toast("実価格を保存しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+
 def _build_member_trip(
     trip: dict[str, Any], member: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -1425,6 +1744,8 @@ def render_plan_page(
         if budget > 0:
             ratio = min(1.0, total_est / budget)
             st.progress(ratio, text=f"予算消化率: {round(total_est / budget * 100)}%")
+
+    _render_best_and_other_dates_section(client, effective_trip)
 
     _render_recommendations_panel(client, effective_trip)
 
