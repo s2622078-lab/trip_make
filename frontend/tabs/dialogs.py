@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any, Callable
 
 import streamlit as st
@@ -315,3 +316,81 @@ def open_delete_account_dialog(
                     on_deleted()
                 except ApiClientError as exc:
                     st.error(str(exc))
+
+
+@st.dialog("宿を登録する日程を選択")
+def open_lodging_day_select_dialog(
+    client: ApiClient,
+    trip: dict[str, Any],
+    pending: dict[str, Any],
+) -> None:
+    """Allow selecting one or more days (or all stay nights) when registering a lodging booking."""
+    tid = trip["id"]
+    nights = max(1, int(trip.get("nights") or 1))
+    raw_base = pending.get("base_date") or trip.get("confirmed_start_date") or trip["start_window"]
+    try:
+        base_d = date.fromisoformat(str(raw_base))
+    except ValueError:
+        base_d = date.fromisoformat(trip["start_window"])
+
+    st.markdown(f"**{pending['title']}**")
+
+    def _register_days(days_to_add: list[int]) -> None:
+        if not days_to_add:
+            st.warning("登録する日を1つ以上選択してください。")
+            return
+        total_cost = int(pending.get("cost") or 0)
+        try:
+            for idx, day_num in enumerate(days_to_add):
+                stay_date = (base_d + timedelta(days=day_num - 1)).isoformat()
+                client.create_booking(
+                    tid,
+                    {
+                        "type": "宿",
+                        "title": pending["title"],
+                        "cost": total_cost if idx == 0 else 0,
+                        "booking_url": pending.get("booking_url") or "",
+                        "memo": pending.get("memo") or "",
+                        "date": stay_date,
+                        "day_number": day_num,
+                    },
+                )
+            st.session_state["plan_section"] = "bookings"
+            st.session_state["booking_category"] = "lodging"
+            day_lbl = (
+                f"全日程（1〜{nights}日目）"
+                if len(days_to_add) == nights and nights > 1
+                else "・".join(f"{d}日目" for d in days_to_add)
+            )
+            st.toast(f"「{pending['title']}」を {day_lbl} に仮登録しました。")
+            st.rerun()
+        except ApiClientError as exc:
+            st.error(str(exc))
+
+    if st.button(
+        f"全日程（1日目〜{nights}日目）に追加",
+        key=f"lodging_add_all_{tid}",
+        type="primary",
+        use_container_width=True,
+    ):
+        _register_days(list(range(1, nights + 1)))
+
+    st.divider()
+    st.caption("または登録する日をチェックボックスで選択してください")
+
+    selected_days: list[int] = []
+    for d in range(1, nights + 1):
+        day_d = base_d + timedelta(days=d - 1)
+        if st.checkbox(
+            f"{d}日目（{day_d.isoformat()}）",
+            value=(d == 1),
+            key=f"lodging_day_chk_{tid}_{d}",
+        ):
+            selected_days.append(d)
+
+    if st.button(
+        "選択した日程に仮登録",
+        key=f"lodging_add_selected_{tid}",
+        use_container_width=True,
+    ):
+        _register_days(selected_days)

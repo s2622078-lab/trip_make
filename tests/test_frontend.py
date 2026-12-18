@@ -379,11 +379,13 @@ def test_plan_recommendations_quick_register(isolated_api: TestClient) -> None:
 
     at.button(key=f"rec_add_lo_{trip_id}_0").click().run()
     assert not at.exception
+    at.button(key=f"lodging_add_all_{trip_id}").click().run()
+    assert not at.exception
     assert at.session_state["booking_category"] == "lodging"
 
     bookings = isolated_api.get(f"/api/trips/{trip_id}/bookings").json()
-    assert len(bookings) == 2
-    assert any(b["type"] == "宿" for b in bookings)
+    lodging_bookings = [b for b in bookings if b["type"] == "宿"]
+    assert [b["day_number"] for b in lodging_bookings] == [1, 2]
     assert any("高速バス" in b["title"] or b["type"] in ("飛行機", "新幹線") for b in bookings)
 
 

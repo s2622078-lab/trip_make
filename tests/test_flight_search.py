@@ -368,9 +368,16 @@ def test_flight_options_and_conditional_hotel_search(
 
         at.button(key=f"hs_add_booking_{tid}_1").click().run()
         assert not at.exception
+        at.checkbox(key=f"lodging_day_chk_{tid}_2").check().run()
+        at.button(key=f"lodging_add_selected_{tid}").click().run()
+        assert not at.exception
         bookings = tc.get(f"/api/trips/{tid}/bookings").json()
         assert any(
-            b["type"] == "宿" and b["title"] == "那覇ビジネスホテル" and b["cost"] == 19500
+            b["type"] == "宿" and b["title"] == "那覇ビジネスホテル" and b["cost"] == 19500 and b["day_number"] == 1
+            for b in bookings
+        )
+        assert any(
+            b["type"] == "宿" and b["title"] == "那覇ビジネスホテル" and b["cost"] == 0 and b["day_number"] == 2
             for b in bookings
         )
 

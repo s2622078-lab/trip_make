@@ -49,7 +49,8 @@ def build_google_hotels_url(
     adults: int = 1,
 ) -> str:
     """Build a manual Google Hotels search URL for verification/fallback."""
-    q = quote(query.strip() or "東京")
+    base_q = query.strip() or "東京"
+    q = quote(f"{base_q} ホテル {check_in_date.isoformat()}から{check_out_date.isoformat()}")
     return (
         f"https://www.google.com/travel/hotels?hl=ja&gl=jp&curr=JPY&q={q}"
         f"&dates={check_in_date.isoformat()},{check_out_date.isoformat()}&adults={adults}"
@@ -127,6 +128,36 @@ def _parse_price_int(val: Any) -> int | None:
         return None
 
 
+def _format_flight_clock(raw_time: Any) -> str:
+    txt = str(raw_time or "").strip()
+    if not txt:
+        return ""
+    if " " in txt:
+        return txt.split(" ")[-1]
+    return txt
+
+
+def _extract_itinerary_summary(itinerary: Any) -> tuple[str, str, str, str]:
+    """Return (airline, dep_time, arr_time, departure_token) from a SerpApi flight item."""
+    if not isinstance(itinerary, dict):
+        return "", "", "", ""
+    legs = itinerary.get("flights") or []
+    airline = ""
+    dep_time = ""
+    arr_time = ""
+    if legs and isinstance(legs[0], dict):
+        airline = str(legs[0].get("airline") or "")
+        dep_info = legs[0].get("departure_airport") or {}
+        if isinstance(dep_info, dict):
+            dep_time = _format_flight_clock(dep_info.get("time"))
+    if legs and isinstance(legs[-1], dict):
+        arr_info = legs[-1].get("arrival_airport") or {}
+        if isinstance(arr_info, dict):
+            arr_time = _format_flight_clock(arr_info.get("time"))
+    dep_token = str(itinerary.get("departure_token") or "")
+    return airline, dep_time, arr_time, dep_token
+
+
 def _extract_price_and_insights(payload: dict[str, Any]) -> dict[str, Any] | None:
     insights = payload.get("price_insights") or {}
     best_flights = payload.get("best_flights") or []
@@ -150,18 +181,17 @@ def _extract_price_and_insights(payload: dict[str, Any]) -> dict[str, Any] | Non
         if low_r is not None and high_r is not None:
             clean_range = [low_r, high_r]
 
-    airline = ""
     first_itinerary = best_flights[0] if best_flights else (other_flights[0] if other_flights else None)
-    if isinstance(first_itinerary, dict):
-        legs = first_itinerary.get("flights") or []
-        if legs and isinstance(legs[0], dict):
-            airline = str(legs[0].get("airline") or "")
+    airline, out_dep_t, out_arr_t, dep_token = _extract_itinerary_summary(first_itinerary)
 
     return {
         "lowest_price": price_int,
         "price_level": insights.get("price_level"),
         "typical_price_range": clean_range,
         "airline": airline,
+        "outbound_departure_time": out_dep_t,
+        "outbound_arrival_time": out_arr_t,
+        "departure_token": dep_token,
     }
 
 
@@ -294,7 +324,12 @@ def search_flights_serpapi(
                         "price_level": extracted["price_level"],
                         "typical_price_range": extracted["typical_price_range"],
                         "airline": extracted["airline"],
+                        "outbound_departure_time": extracted["outbound_departure_time"],
+                        "outbound_arrival_time": extracted["outbound_arrival_time"],
+                        "return_departure_time": "",
+                        "return_arrival_time": "",
                         "google_flights_url": gf_url,
+                        "_departure_token": extracted.get("departure_token") or "",
                     }
                 )
             except httpx.TimeoutException:
@@ -303,6 +338,39 @@ def search_flights_serpapi(
                 errors.append(f"{out_d.isoformat()}: {exc}")
 
     candidates.sort(key=lambda c: (c["lowest_price"], c["outbound_date"], c["nights"]))
+    if candidates and candidates[0].get("_departure_token"):
+        cheapest_c = candidates[0]
+        ret_params: dict[str, str] = {
+            "engine": "google_flights",
+            "type": "1",
+            "departure_id": dep,
+            "arrival_id": arr,
+            "outbound_date": cheapest_c["outbound_date"],
+            "return_date": cheapest_c["return_date"],
+            "adults": str(adults),
+            "travel_class": str(travel_class),
+            "currency": "JPY",
+            "hl": "ja",
+            "gl": "jp",
+            "departure_token": cheapest_c["_departure_token"],
+            "api_key": key,
+        }
+        try:
+            with httpx.Client(timeout=15.0, transport=transport) as ret_client:
+                ret_resp = ret_client.get(SERPAPI_ENDPOINT, params=ret_params)
+            if ret_resp.status_code < 400:
+                ret_data = ret_resp.json()
+                if isinstance(ret_data, dict):
+                    ret_best = ret_data.get("best_flights") or []
+                    ret_other = ret_data.get("other_flights") or []
+                    ret_first = ret_best[0] if ret_best else (ret_other[0] if ret_other else None)
+                    _, ret_dep_t, ret_arr_t, _ = _extract_itinerary_summary(ret_first)
+                    cheapest_c["return_departure_time"] = ret_dep_t
+                    cheapest_c["return_arrival_time"] = ret_arr_t
+        except Exception:
+            pass
+    for cand in candidates:
+        cand.pop("_departure_token", None)
     searched_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
 
     result = {

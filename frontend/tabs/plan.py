@@ -17,7 +17,11 @@ from backend.services.flight_search import (
     generate_flight_date_pairs,
 )
 from frontend.api_client import ApiClient, ApiClientError
-from frontend.tabs.dialogs import open_delete_trip_dialog, open_leave_trip_dialog
+from frontend.tabs.dialogs import (
+    open_delete_trip_dialog,
+    open_leave_trip_dialog,
+    open_lodging_day_select_dialog,
+)
 from frontend.tabs.itinerary import render_itinerary_tab
 from frontend.tabs.schedule_bookings import booking_type_to_category
 
@@ -430,10 +434,21 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                         st.markdown(
                             f"**SerpApi最安航空券 | {dep_lbl}→{arr_lbl}{al_lbl}**"
                         )
+                        time_parts: list[str] = []
+                        if ch.get("outbound_departure_time") or ch.get("outbound_arrival_time"):
+                            time_parts.append(
+                                f"往路 {ch.get('outbound_departure_time', '')}→{ch.get('outbound_arrival_time', '')}"
+                            )
+                        if ch.get("return_departure_time") or ch.get("return_arrival_time"):
+                            time_parts.append(
+                                f"復路 {ch.get('return_departure_time', '')}→{ch.get('return_arrival_time', '')}"
+                            )
                         st.markdown(
                             f"往復概算 **¥{ch['lowest_price']:,}** | "
                             f"{_format_ja_date(ch['outbound_date'])} 〜 {_format_ja_date(ch['return_date'])}（{ch['nights']}泊）"
                         )
+                        if time_parts:
+                            st.caption(" / ".join(time_parts))
                         st.link_button(
                             "Google Flights で確認",
                             ch["google_flights_url"],
@@ -514,23 +529,17 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             key=f"rec_add_serp_hotel_{trip_id}",
                             use_container_width=True,
                         ):
-                            try:
-                                client.create_booking(
-                                    trip_id,
-                                    {
-                                        "type": "宿",
-                                        "title": ch_h["name"],
-                                        "cost": int(h_price or 0),
-                                        "booking_url": ch_h["link"],
-                                        "memo": f"SerpApi宿検索 ({saved_hotel_search['check_in_date']}〜{saved_hotel_search['check_out_date']})",
-                                        "date": saved_hotel_search["check_in_date"],
-                                        "day_number": 1,
-                                    },
-                                )
-                                st.toast(f"「{ch_h['name']}」を宿予約に仮登録しました。")
-                                st.rerun()
-                            except ApiClientError as exc:
-                                st.error(str(exc))
+                            open_lodging_day_select_dialog(
+                                client,
+                                trip,
+                                {
+                                    "title": ch_h["name"],
+                                    "cost": int(h_price or 0),
+                                    "booking_url": ch_h["link"],
+                                    "memo": f"SerpApi宿検索 ({saved_hotel_search['check_in_date']}〜{saved_hotel_search['check_out_date']})",
+                                    "base_date": saved_hotel_search["check_in_date"],
+                                },
+                            )
 
             hotel_area = sb["hotel_query"] or sb["transit_dest"]
             with st.container(border=True):
@@ -554,26 +563,17 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                     key=f"rec_add_lo_{trip_id}_0",
                     use_container_width=True,
                 ):
-                    suggested_hotel_title = f"【宿】{hotel_area}（{sb['nights']}泊）"
-                    try:
-                        client.create_booking(
-                            trip_id,
-                            {
-                                "type": "宿",
-                                "title": suggested_hotel_title,
-                                "cost": 0,
-                                "booking_url": autofilled_lodging_urls["rakuten_travel"],
-                                "memo": f"{hotel_area} ({link_start_d.isoformat()}〜{link_end_d.isoformat()})",
-                                "date": link_start_d.isoformat(),
-                                "day_number": 1,
-                            },
-                        )
-                        st.session_state["plan_section"] = "bookings"
-                        st.session_state["booking_category"] = "lodging"
-                        st.toast(f"「{suggested_hotel_title}」を宿予約に仮登録しました。")
-                        st.rerun()
-                    except ApiClientError as exc:
-                        st.error(str(exc))
+                    open_lodging_day_select_dialog(
+                        client,
+                        trip,
+                        {
+                            "title": f"【宿】{hotel_area}（{sb['nights']}泊）",
+                            "cost": 0,
+                            "booking_url": autofilled_lodging_urls["rakuten_travel"],
+                            "memo": f"{hotel_area} ({link_start_d.isoformat()}〜{link_end_d.isoformat()})",
+                            "base_date": link_start_d.isoformat(),
+                        },
+                    )
 
             wish_lodging_opts = [
                 opt for opt in rec["lodging_options"] if opt.get("source") == "wishlist"
@@ -588,25 +588,17 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                         key=f"rec_add_lo_{trip_id}_{w_idx}",
                         use_container_width=True,
                     ):
-                        try:
-                            client.create_booking(
-                                trip_id,
-                                {
-                                    "type": "宿",
-                                    "title": opt["suggested_title"],
-                                    "cost": int(opt["total_cost"]),
-                                    "booking_url": autofilled_lodging_urls["rakuten_travel"],
-                                    "memo": opt["reason"],
-                                    "date": link_start_d.isoformat(),
-                                    "day_number": 1,
-                                },
-                            )
-                            st.session_state["plan_section"] = "bookings"
-                            st.session_state["booking_category"] = "lodging"
-                            st.toast(f"「{opt['suggested_title']}」を宿予約に仮登録しました。")
-                            st.rerun()
-                        except ApiClientError as exc:
-                            st.error(str(exc))
+                        open_lodging_day_select_dialog(
+                            client,
+                            trip,
+                            {
+                                "title": opt["suggested_title"],
+                                "cost": int(opt["total_cost"]),
+                                "booking_url": autofilled_lodging_urls["rakuten_travel"],
+                                "memo": opt["reason"],
+                                "base_date": link_start_d.isoformat(),
+                            },
+                        )
 
 
 _AIRPORT_HINTS: dict[str, str] = {
@@ -1325,11 +1317,12 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                                 "estimated_flight_price": int(best_route["estimated_cost"]),
                             },
                         )
+                        tr_nights = int(best_route["nights"])
                         client.create_booking(
                             trip_id,
                             {
                                 "type": best_route["booking_type"],
-                                "title": f"{best_route['mode']} {best_route['route_summary']}",
+                                "title": f"往路 {best_route['mode']} {best_route['route_summary']}",
                                 "cost": int(best_route["estimated_cost"]),
                                 "booking_url": best_route["url"],
                                 "memo": f"{sort_mode_lbl}で最適経路として選択（{best_route['duration_label']}）",
@@ -1337,7 +1330,20 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                                 "day_number": 1,
                             },
                         )
-                        st.toast(f"最適経路（{best_route['mode']}）を計画・予約に反映しました。")
+                        if best_route.get("return_date"):
+                            client.create_booking(
+                                trip_id,
+                                {
+                                    "type": best_route["booking_type"],
+                                    "title": f"復路 {best_route['mode']} {best_route['route_summary']}",
+                                    "cost": 0,
+                                    "booking_url": best_route["url"],
+                                    "memo": f"復路（往復概算は往路に計上 / {best_route['duration_label']}）",
+                                    "date": best_route["return_date"],
+                                    "day_number": tr_nights + 1,
+                                },
+                            )
+                        st.toast(f"最適経路（{best_route['mode']}・往復）を計画・予約に反映しました。")
                         st.rerun()
                     except ApiClientError as exc:
                         st.error(str(exc))
@@ -1398,6 +1404,17 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                 st.markdown(
                     f"**最安日程:** `{c_out}` 〜 `{c_ret}`（{c_nights}泊{c_nights + 1}日）"
                 )
+                ch_time_parts: list[str] = []
+                if cheapest.get("outbound_departure_time") or cheapest.get("outbound_arrival_time"):
+                    ch_time_parts.append(
+                        f"往路 {cheapest.get('outbound_departure_time', '')}→{cheapest.get('outbound_arrival_time', '')}"
+                    )
+                if cheapest.get("return_departure_time") or cheapest.get("return_arrival_time"):
+                    ch_time_parts.append(
+                        f"復路 {cheapest.get('return_departure_time', '')}→{cheapest.get('return_arrival_time', '')}"
+                    )
+                if ch_time_parts:
+                    st.caption("最安便時刻: " + " / ".join(ch_time_parts))
                 hm1, hm2, hm3 = st.columns([1.2, 1.6, 1.4])
                 hm1.metric("最安概算金額（往復）", f"¥{cheapest['lowest_price']:,}")
                 t_range = cheapest.get("typical_price_range")
@@ -1424,19 +1441,41 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                         dep_lbl = saved_results.get("departure_id") or dep_code
                         arr_lbl = saved_results.get("arrival_id") or arr_code
                         airline_lbl = f"（{cheapest['airline']}）" if cheapest.get("airline") else ""
+                        out_t_lbl = (
+                            f" {cheapest.get('outbound_departure_time', '')}→{cheapest.get('outbound_arrival_time', '')}"
+                            if cheapest.get("outbound_departure_time") or cheapest.get("outbound_arrival_time")
+                            else ""
+                        )
+                        ret_t_lbl = (
+                            f" {cheapest.get('return_departure_time', '')}→{cheapest.get('return_arrival_time', '')}"
+                            if cheapest.get("return_departure_time") or cheapest.get("return_arrival_time")
+                            else ""
+                        )
                         client.create_booking(
                             trip_id,
                             {
                                 "type": "飛行機",
-                                "title": f"往復航空券 {dep_lbl}→{arr_lbl}{airline_lbl}",
+                                "title": f"往路航空券 {dep_lbl}→{arr_lbl}{airline_lbl}",
                                 "cost": int(cheapest["lowest_price"]),
                                 "booking_url": cheapest["google_flights_url"],
-                                "memo": f"SerpApi最安候補 ({c_out}〜{c_ret})",
+                                "memo": f"SerpApi最安候補 往路{out_t_lbl} ({c_out}〜{c_ret})".strip(),
                                 "date": cheapest["outbound_date"],
                                 "day_number": 1,
                             },
                         )
-                        st.toast("最安日程と航空券概算を計画・予約に反映しました。")
+                        client.create_booking(
+                            trip_id,
+                            {
+                                "type": "飛行機",
+                                "title": f"復路航空券 {arr_lbl}→{dep_lbl}{airline_lbl}",
+                                "cost": 0,
+                                "booking_url": cheapest["google_flights_url"],
+                                "memo": f"SerpApi最安候補 復路{ret_t_lbl}（往復合計は往路に計上 / {c_out}〜{c_ret}）".strip(),
+                                "date": cheapest["return_date"],
+                                "day_number": c_nights + 1,
+                            },
+                        )
+                        st.toast("最安日程と往復航空券を計画・予約に反映しました。")
                         st.rerun()
                     except ApiClientError as exc:
                         st.error(str(exc))
@@ -1445,8 +1484,13 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             for idx, cand in enumerate(candidates[:5], start=1):
                 r1, r2, r3, r4, r5 = st.columns([0.5, 2.2, 0.8, 1.1, 1.2])
                 r1.markdown(f"**#{idx}**")
+                cand_time = (
+                    f"（往路 {cand.get('outbound_departure_time', '')}→{cand.get('outbound_arrival_time', '')}）"
+                    if cand.get("outbound_departure_time") or cand.get("outbound_arrival_time")
+                    else ""
+                )
                 r2.markdown(
-                    f"{_format_ja_date(cand['outbound_date'])} 〜 {_format_ja_date(cand['return_date'])}"
+                    f"{_format_ja_date(cand['outbound_date'])} 〜 {_format_ja_date(cand['return_date'])}{cand_time}"
                 )
                 r3.markdown(f"{cand['nights']}泊")
                 r4.markdown(f"**¥{cand['lowest_price']:,}**")
@@ -1501,23 +1545,17 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     key=f"hs_add_booking_{trip_id}_{idx}",
                     use_container_width=True,
                 ):
-                    try:
-                        client.create_booking(
-                            trip_id,
-                            {
-                                "type": "宿",
-                                "title": prop["name"],
-                                "cost": int(cost_val),
-                                "booking_url": prop["link"],
-                                "memo": f"SerpApi宿検索 ({badge_txt})",
-                                "date": saved_hotel_search["check_in_date"],
-                                "day_number": 1,
-                            },
-                        )
-                        st.toast(f"「{prop['name']}」を宿予約に仮登録しました。")
-                        st.rerun()
-                    except ApiClientError as exc:
-                        st.error(str(exc))
+                    open_lodging_day_select_dialog(
+                        client,
+                        trip,
+                        {
+                            "title": prop["name"],
+                            "cost": int(cost_val),
+                            "booking_url": prop["link"],
+                            "memo": f"SerpApi宿検索 ({badge_txt})",
+                            "base_date": saved_hotel_search["check_in_date"],
+                        },
+                    )
 
             h_searched_txt = _format_searched_at(saved_hotel_search.get("searched_at"))
             st.caption(

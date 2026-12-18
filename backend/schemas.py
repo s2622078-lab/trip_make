@@ -551,6 +551,10 @@ class FlightCandidateResponse(BaseModel):
     price_level: Optional[str] = None
     typical_price_range: Optional[list[int]] = None
     airline: str = ""
+    outbound_departure_time: str = ""
+    outbound_arrival_time: str = ""
+    return_departure_time: str = ""
+    return_arrival_time: str = ""
     google_flights_url: str
 
 
