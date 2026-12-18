@@ -140,7 +140,7 @@ class WishItemCreate(BaseModel):
     url: str = Field(default="", max_length=2000)
     estimated_cost: int = Field(default=0, ge=0)
     assigned_day: Optional[int] = Field(default=None, ge=1, le=61)
-    memo: str = Field(default="", max_length=1000)
+    memo: str = Field(default="", max_length=2500)
 
 
 class WishItemUpdate(BaseModel):
@@ -152,7 +152,7 @@ class WishItemUpdate(BaseModel):
     estimated_cost: Optional[int] = Field(default=None, ge=0)
     assigned_day: Optional[int] = Field(default=None, ge=1, le=61)
     clear_assigned_day: bool = False
-    memo: Optional[str] = Field(default=None, max_length=1000)
+    memo: Optional[str] = Field(default=None, max_length=2500)
 
 
 class WishItemResponse(BaseModel):
@@ -170,13 +170,17 @@ class WishItemResponse(BaseModel):
 
 
 class WishUrlParseRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=5000)
+    text: str = Field(min_length=1, max_length=2200)
 
 
 class WishUrlParseResponse(BaseModel):
     name: str
     url: str
     area: str
+    address: str = ""
+    shop_name: str = ""
+    post_text: str = ""
+    source_platform: str = ""
 
 
 # --- Bookings ---
@@ -187,7 +191,7 @@ class BookingCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     cost: int = Field(default=0, ge=0)
     booking_url: str = Field(default="", max_length=2000)
-    memo: str = Field(default="", max_length=1000)
+    memo: str = Field(default="", max_length=2500)
     date: Optional[dt.date] = None
     day_number: Optional[int] = Field(default=None, ge=1, le=61)
 
@@ -197,7 +201,7 @@ class BookingUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     cost: Optional[int] = Field(default=None, ge=0)
     booking_url: Optional[str] = Field(default=None, max_length=2000)
-    memo: Optional[str] = Field(default=None, max_length=1000)
+    memo: Optional[str] = Field(default=None, max_length=2500)
     date: Optional[dt.date] = None
     day_number: Optional[int] = Field(default=None, ge=1, le=61)
     clear_date: bool = False

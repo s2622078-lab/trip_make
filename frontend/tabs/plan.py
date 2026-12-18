@@ -1242,6 +1242,8 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
                     )
                     got_flights = eff_do_flights and bool(res.get("candidates") or res.get("transit_routes"))
                     got_hotels = eff_do_hotels and bool((res.get("hotel_search") or {}).get("properties"))
+                    if int(nights_in) != int(trip.get("nights") or 0):
+                        client.update_trip(trip_id, {"nights": int(nights_in)})
                     if got_flights or got_hotels:
                         st.session_state[f"fs_last_result_{trip_id}"] = res
                         st.session_state.pop(f"fs_error_{trip_id}", None)
