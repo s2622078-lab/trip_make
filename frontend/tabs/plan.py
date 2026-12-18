@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+import os
 from typing import Any, Callable
 
 import streamlit as st
@@ -16,6 +17,24 @@ from frontend.api_client import ApiClient, ApiClientError
 from frontend.tabs.dialogs import open_delete_trip_dialog
 from frontend.tabs.itinerary import render_itinerary_tab
 from frontend.tabs.schedule_bookings import booking_type_to_category
+
+
+def _resolve_share_base_url(client: ApiClient | None = None) -> str:
+    """Resolve the public base URL for share/invite links."""
+    if client is not None:
+        try:
+            url = (client.storage_info().get("app_public_url") or "").strip().rstrip("/")
+            if url:
+                return url
+        except Exception:
+            pass
+    try:
+        sec_url = str(st.secrets.get("APP_PUBLIC_URL", "") or "").strip().rstrip("/")
+        if sec_url:
+            return sec_url
+    except Exception:
+        pass
+    return os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/")
 
 
 def _render_share_and_members_panel(
