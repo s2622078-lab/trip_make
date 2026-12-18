@@ -60,12 +60,15 @@ class SupabaseSettings:
 
 
 def get_supabase_settings() -> SupabaseSettings:
-    url = _read_setting("SUPABASE_URL").rstrip("/")
+    raw_url = _read_setting("SUPABASE_URL").strip().strip('"').strip("'").rstrip("/")
+    if raw_url and not raw_url.startswith(("http://", "https://")):
+        raw_url = f"https://{raw_url}"
+    url = raw_url
     key = (
         _read_setting("SUPABASE_KEY")
         or _read_setting("SUPABASE_SERVICE_ROLE_KEY")
         or _read_setting("SUPABASE_ANON_KEY")
-    )
+    ).strip().strip('"').strip("'")
     bucket = _read_setting("SUPABASE_STORAGE_BUCKET", "trip-photos")
     public_url = _read_setting("APP_PUBLIC_URL").rstrip("/")
     return SupabaseSettings(
@@ -83,8 +86,4 @@ def get_serpapi_key() -> str:
 
 def get_mapbox_key() -> str:
     """Return Mapbox API token from environment variables or Streamlit secrets."""
-    return (
-        _read_setting("MAPBOX_API_KEY")
-        or _read_setting("MAPBOX_ACCESS_TOKEN")
-        or _read_setting("MAPBOX_TOKEN")
-    )
+    return _read_setting("MAPBOX_API_KEY")
