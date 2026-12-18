@@ -489,7 +489,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                             st.error(str(exc))
 
         with col_lo:
-            st.markdown("#### 最安の宿タイプ")
+            st.markdown("#### 宿を探す")
             if has_saved_hotels:
                 ch_h = saved_hotel_search.get("cheapest") or (
                     saved_hotel_search.get("properties") or [None]
@@ -531,24 +531,61 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                 st.rerun()
                             except ApiClientError as exc:
                                 st.error(str(exc))
-            for idx, opt in enumerate(rec["lodging_options"]):
-                is_wish = opt.get("source") == "wishlist"
-                reg_cost = int(opt["total_cost"]) if is_wish else 0
+
+            hotel_area = sb["hotel_query"] or sb["transit_dest"]
+            with st.container(border=True):
+                st.markdown(f"**{hotel_area} の宿を検索（日にち・エリア自動入力）**")
+                st.caption(
+                    f"チェックイン `{link_start_d.isoformat()}` 〜 チェックアウト `{link_end_d.isoformat()}` / 大人{sb['adults']}名"
+                )
+                b1, b2, b3 = st.columns([1.1, 1.1, 1.0])
+                b1.link_button(
+                    "楽天トラベルで検索",
+                    autofilled_lodging_urls["rakuten_travel"],
+                    use_container_width=True,
+                )
+                b2.link_button(
+                    "Google で検索",
+                    autofilled_lodging_urls["google_hotels"],
+                    use_container_width=True,
+                )
+                if b3.button(
+                    "予約に仮登録",
+                    key=f"rec_add_lo_{trip_id}_0",
+                    use_container_width=True,
+                ):
+                    suggested_hotel_title = f"【宿】{hotel_area}（{sb['nights']}泊）"
+                    try:
+                        client.create_booking(
+                            trip_id,
+                            {
+                                "type": "宿",
+                                "title": suggested_hotel_title,
+                                "cost": 0,
+                                "booking_url": autofilled_lodging_urls["rakuten_travel"],
+                                "memo": f"{hotel_area} ({link_start_d.isoformat()}〜{link_end_d.isoformat()})",
+                                "date": link_start_d.isoformat(),
+                                "day_number": 1,
+                            },
+                        )
+                        st.session_state["plan_section"] = "bookings"
+                        st.session_state["booking_category"] = "lodging"
+                        st.toast(f"「{suggested_hotel_title}」を宿予約に仮登録しました。")
+                        st.rerun()
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+            wish_lodging_opts = [
+                opt for opt in rec["lodging_options"] if opt.get("source") == "wishlist"
+            ]
+            for w_idx, opt in enumerate(wish_lodging_opts, start=1):
                 with st.container(border=True):
                     st.markdown(f"**{opt['style']}**")
-                    if is_wish:
-                        st.markdown(f"Wish登録金額: **¥{opt['total_cost']:,}**")
+                    st.markdown(f"Wish登録金額: **¥{opt['total_cost']:,}**")
                     st.caption(opt["reason"])
-                    b1, b2, b3 = st.columns([1, 1, 1.1])
-                    b1.link_button(
-                        "楽天(安順)", autofilled_lodging_urls["rakuten_travel"], use_container_width=True
-                    )
-                    b2.link_button(
-                        "Google", autofilled_lodging_urls["google_hotels"], use_container_width=True
-                    )
-                    if b3.button(
-                        "予約に仮登録",
-                        key=f"rec_add_lo_{trip_id}_{idx}",
+                    if st.button(
+                        "このWish宿を仮登録",
+                        key=f"rec_add_lo_{trip_id}_{w_idx}",
                         use_container_width=True,
                     ):
                         try:
@@ -557,7 +594,7 @@ def _render_recommendations_panel(client: ApiClient, trip: dict[str, Any]) -> No
                                 {
                                     "type": "宿",
                                     "title": opt["suggested_title"],
-                                    "cost": reg_cost,
+                                    "cost": int(opt["total_cost"]),
                                     "booking_url": autofilled_lodging_urls["rakuten_travel"],
                                     "memo": opt["reason"],
                                     "date": link_start_d.isoformat(),
@@ -779,10 +816,10 @@ def _build_autofilled_lodging_urls(
     return {
         "rakuten_travel": (
             "https://kw.travel.rakuten.co.jp/keyword/Search.do"
-            f"?f_query={quote_plus(hotel_q)}"
+            f"?f_query={quote_plus(hotel_q, encoding='cp932', errors='ignore')}"
             f"&f_nen1={start_d.year}&f_tuki1={start_d.month}&f_hi1={start_d.day}"
             f"&f_nen2={end_d.year}&f_tuki2={end_d.month}&f_hi2={end_d.day}"
-            f"&f_otona_su={adults}&f_heya_su=1&f_sort=price_asc"
+            f"&f_otona_su={adults}&f_heya_su=1"
         ),
         "google_hotels": build_google_hotels_url(hotel_q, start_d, end_d, adults),
     }
@@ -1423,6 +1460,13 @@ def _render_flight_search_section(client: ApiClient, trip: dict[str, Any]) -> No
             st.caption(
                 f"{searched_at_txt} | ※価格は検索時点の概算であり、予約時に変動する可能性があります。"
             )
+        elif isinstance(saved_results, dict) and saved_results.get("error"):
+            st.warning(f"航空券検索（SerpApi）: {saved_results['error']}")
+            if saved_results.get("fallback_url"):
+                st.link_button(
+                    "Google Flights で直接検索",
+                    saved_results["fallback_url"],
+                )
 
         if has_saved_hotels:
             props = saved_hotel_search.get("properties") or []
