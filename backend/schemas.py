@@ -423,6 +423,10 @@ class TripJoinResponse(BaseModel):
     member: TripMemberResponse
 
 
+class TripLeaveRequest(BaseModel):
+    member_name: str = Field(default="", max_length=60)
+
+
 class TripCommentCreate(BaseModel):
     author_name: str = Field(min_length=1, max_length=60)
     body: str = Field(min_length=1, max_length=1000)
