@@ -339,6 +339,27 @@ def _render_trip_condition_editor(
                             trip_payload["origin"] = origin_val.strip()
                             trip_payload["budget"] = int(budget_val)
                             client.update_trip(trip_id, trip_payload)
+
+                        eff_start = max(date.today(), start_val)
+                        eff_nights = min(14, max(1, int(nights_val)))
+                        eff_end = max(eff_start + timedelta(days=eff_nights), end_val)
+                        clean_origin = origin_val.strip()
+                        clean_dest = dest_val.strip()
+                        st.session_state[f"fs_start_{trip_id}"] = eff_start
+                        st.session_state[f"fs_end_{trip_id}"] = eff_end
+                        st.session_state[f"fs_nights_{trip_id}"] = eff_nights
+                        if clean_origin:
+                            st.session_state[f"ts_orig_{trip_id}"] = clean_origin
+                            st.session_state[f"fs_dep_{trip_id}"] = _guess_airport_code(
+                                clean_origin, ""
+                            )
+                        if clean_dest:
+                            st.session_state[f"ts_dest_{trip_id}"] = clean_dest
+                            st.session_state[f"hs_query_{trip_id}"] = clean_dest
+                            st.session_state[f"fs_arr_{trip_id}"] = _guess_airport_code(
+                                clean_dest, ""
+                            )
+
                         st.success("条件を更新しました！")
                         st.rerun()
                     except ApiClientError as exc:
@@ -695,12 +716,12 @@ def _get_search_box_defaults(
         "dep_code": (
             saved_results.get("departure_id")
             if isinstance(saved_results, dict) and saved_results.get("departure_id")
-            else _guess_airport_code(trip.get("origin", ""), "HND")
+            else _guess_airport_code(trip.get("origin", ""), "")
         ),
         "arr_code": (
             saved_results.get("arrival_id")
             if isinstance(saved_results, dict) and saved_results.get("arrival_id")
-            else _guess_airport_code(trip.get("destination", ""), "CTS")
+            else _guess_airport_code(trip.get("destination", ""), "")
         ),
         "adults": (
             int(saved_results.get("adults"))
@@ -731,8 +752,16 @@ def _get_search_box_params(
     """Read current search-box widget values from session_state with safe defaults."""
     trip_id = trip["id"]
     defs = _get_search_box_defaults(trip, saved_results)
-    dep_raw = str(st.session_state.get(f"fs_dep_{trip_id}") or defs["dep_code"]).strip().upper()
-    arr_raw = str(st.session_state.get(f"fs_arr_{trip_id}") or defs["arr_code"]).strip().upper()
+    dep_raw = str(
+        st.session_state.get(f"fs_dep_{trip_id}")
+        if f"fs_dep_{trip_id}" in st.session_state
+        else defs["dep_code"]
+    ).strip().upper()
+    arr_raw = str(
+        st.session_state.get(f"fs_arr_{trip_id}")
+        if f"fs_arr_{trip_id}" in st.session_state
+        else defs["arr_code"]
+    ).strip().upper()
     nights = max(1, int(st.session_state.get(f"fs_nights_{trip_id}") or defs["nights"]))
     adults = max(1, int(st.session_state.get(f"fs_adults_{trip_id}") or defs["adults"]))
     t_orig = str(st.session_state.get(f"ts_orig_{trip_id}") or defs["transit_orig"]).strip()
@@ -744,8 +773,8 @@ def _get_search_box_params(
         end_d = start_d + timedelta(days=nights)
 
     return {
-        "dep_code": dep_raw or defs["dep_code"],
-        "arr_code": arr_raw or defs["arr_code"],
+        "dep_code": dep_raw,
+        "arr_code": arr_raw,
         "nights": nights,
         "adults": adults,
         "transit_orig": t_orig or defs["transit_orig"],
@@ -782,9 +811,11 @@ def _build_autofilled_transport_url(
     )
 
     if "LCC" in mode or "航空" in mode or "飛行機" in mode:
+        flight_dep = params["dep_code"] or orig
+        flight_arr = params["arr_code"] or dest
         return (
             build_google_flights_url(
-                params["dep_code"], params["arr_code"], start_d, end_d, params["adults"]
+                flight_dep, flight_arr, start_d, end_d, params["adults"]
             ),
             fallback_label,
         )
