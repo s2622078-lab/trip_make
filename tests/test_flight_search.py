@@ -703,3 +703,75 @@ def test_multimodal_transit_routes_sorting_and_priority(
             r["mode"] == "新幹線"
             for r in saved_after_fail["flight_search_results"]["transit_routes"]
         )
+
+
+def test_mapbox_route_map_uses_mapbox_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.config import get_mapbox_key
+
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MAPBOX_TOKEN", "pk.test_mapbox_token")
+    assert get_mapbox_key() == "pk.test_mapbox_token"
+
+    init_db()
+    start = date.today() + timedelta(days=5)
+    end = start + timedelta(days=2)
+    with TestClient(app) as tc:
+        trip = tc.post(
+            "/api/trips",
+            json={
+                "title": "Mapboxルートテスト",
+                "origin": "東京駅",
+                "destination": "京都駅",
+                "start_window": start.isoformat(),
+                "end_window": end.isoformat(),
+                "nights": 2,
+                "budget": 50000,
+            },
+        ).json()
+        tid = trip["id"]
+
+        import pydeck as pdk
+        import requests
+        import streamlit as st
+
+        def fake_requests_get(url: str, **kwargs: Any) -> Any:
+            class _Resp:
+                def raise_for_status(self) -> None:
+                    return None
+
+                def json(self) -> dict[str, Any]:
+                    if "geocoding" in url:
+                        if "%E6%9D%B1%E4%BA%AC" in url or "東京" in url:
+                            return {"features": [{"center": [139.7671, 35.6812]}]}
+                        return {"features": [{"center": [135.7588, 34.9858]}]}
+                    return {
+                        "routes": [
+                            {
+                                "geometry": {
+                                    "coordinates": [[139.7671, 35.6812], [135.7588, 34.9858]]
+                                }
+                            }
+                        ]
+                    }
+
+            return _Resp()
+
+        monkeypatch.setattr(requests, "get", fake_requests_get)
+
+        captured_decks: list[Any] = []
+        monkeypatch.setattr(
+            st,
+            "pydeck_chart",
+            lambda deck, **kwargs: captured_decks.append(deck),
+        )
+        assert isinstance(pdk.Deck(map_provider="mapbox"), pdk.Deck)
+
+        at = AppTest.from_file(APP_PATH, default_timeout=15)
+        at.run()
+        at.button(key=f"sidebar_trip_btn_{tid}").click().run()
+        at.button(key="home_go_plan_btn").click().run()
+        assert not at.exception
+        assert captured_decks, "Expected pydeck_chart to be called for route map"
+        assert '"mapProvider": "mapbox"' in captured_decks[0].to_json()
