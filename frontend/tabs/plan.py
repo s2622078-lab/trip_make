@@ -1815,15 +1815,20 @@ def _build_member_trip(
     if not member:
         return merged
     for key in (
-        "origin",
-        "budget",
-        "estimated_flight_price",
-        "flight_search_results",
-        "flight_searched_at",
-    ):
-        if member.get(key) is not None:
-            merged[key] = member[key]
-    return merged
+            "origin",
+            "budget",
+            "estimated_flight_price",
+            "flight_search_results",
+            "flight_searched_at",
+        ):
+            if member.get(key) is not None:
+                merged[key] = member[key]
+            if member.get("origin") and member.get("origin") != trip.get("origin"):
+                if member.get("flight_search_results") is None:
+                    merged["flight_search_results"] = None
+                    merged["flight_searched_at"] = None
+                    merged["estimated_flight_price"] = None
+            return merged
 def render_plan_page(
     client: ApiClient,
     trip: dict[str, Any],
