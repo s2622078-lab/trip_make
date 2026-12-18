@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import os
 import threading
 import time
@@ -114,6 +115,7 @@ class ApiClient:
         base_url: str | None = None,
         timeout: float = 15.0,
         *,
+        auth_token: str | None = None,
         use_session_cache: bool = True,
     ) -> None:
         raw_env_url = os.environ.get("API_BASE_URL", "").strip()
@@ -121,6 +123,7 @@ class ApiClient:
         self.use_inprocess = not bool(explicit_url)
         self.base_url = explicit_url or "http://inprocess"
         self.timeout = timeout
+        self.auth_token: str | None = (auth_token or "").strip() or None
         self.allowed_trip_ids: list[int] | None = None
         self._use_session_cache = use_session_cache
         self._local_cache: dict[str, Any] = {
@@ -128,6 +131,26 @@ class ApiClient:
             "revisions": {},
             "ttl": None,
         }
+
+    def set_auth_token(self, token: str | None) -> None:
+        clean = (token or "").strip() or None
+        if clean != self.auth_token:
+            self.auth_token = clean
+
+    def _auth_scope_key(self) -> str:
+        if not self.auth_token:
+            return "guest"
+        return hashlib.sha256(self.auth_token.encode("utf-8")).hexdigest()[:12]
+
+    def _with_auth_headers(
+        self, extra: dict[str, str] | None = None
+    ) -> dict[str, str] | None:
+        headers: dict[str, str] = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        if extra:
+            headers.update(extra)
+        return headers or None
 
     # --- Incremental Cache Helpers ---
     def _cache_store(self) -> dict[str, Any]:
@@ -232,6 +255,10 @@ class ApiClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         req_timeout = kwargs.pop("timeout", self.timeout)
+        if self.auth_token:
+            hdrs = dict(kwargs.get("headers") or {})
+            hdrs.setdefault("Authorization", f"Bearer {self.auth_token}")
+            kwargs["headers"] = hdrs
         try:
             if self.use_inprocess:
                 resp = _run_inprocess_request(method, path, req_timeout, **kwargs)
@@ -296,20 +323,94 @@ class ApiClient:
         self.invalidate_all(keep_static=True)
         return res
 
+    # --- Authentication ---
+    def register(
+        self,
+        username: str,
+        password: str,
+        display_name: str = "",
+        claim_share_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        res = self._request(
+            "POST",
+            "/api/auth/register",
+            json={
+                "username": username,
+                "password": password,
+                "display_name": display_name,
+                "claim_share_codes": claim_share_codes or [],
+            },
+        )
+        if isinstance(res, dict) and res.get("token"):
+            self.set_auth_token(res["token"])
+        self.invalidate_all(keep_static=True)
+        return res
+
+    def login(
+        self,
+        username: str,
+        password: str,
+        claim_share_codes: list[str] | None = None,
+    ) -> dict[str, Any]:
+        res = self._request(
+            "POST",
+            "/api/auth/login",
+            json={
+                "username": username,
+                "password": password,
+                "claim_share_codes": claim_share_codes or [],
+            },
+        )
+        if isinstance(res, dict) and res.get("token"):
+            self.set_auth_token(res["token"])
+        self.invalidate_all(keep_static=True)
+        return res
+
+    def logout(self) -> None:
+        hdrs = self._with_auth_headers()
+        kwargs: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        try:
+            self._request("POST", "/api/auth/logout", **kwargs)
+        finally:
+            self.set_auth_token(None)
+            self.invalidate_all(keep_static=True)
+
+    def get_me(self) -> dict[str, Any]:
+        hdrs = self._with_auth_headers()
+        kwargs: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        return self._request("GET", "/api/auth/me", **kwargs)
+
+    def claim_trips(self, share_codes: list[str]) -> dict[str, Any]:
+        hdrs = self._with_auth_headers()
+        kwargs: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        res = self._request(
+            "POST",
+            "/api/auth/trips/claim",
+            json={"share_codes": share_codes},
+            **kwargs,
+        )
+        self.invalidate_tags("trips")
+        return res
+
     # --- Trips ---
     def list_trips(self, share_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        scope = self._auth_scope_key()
+        hdrs = self._with_auth_headers()
+        extra_kw: dict[str, Any] = {"headers": hdrs} if hdrs else {}
         if share_ids is not None:
             joined = ",".join(s.strip() for s in share_ids if s and s.strip())
-            key = f"trips:shares:{joined}"
+            key = f"trips:{scope}:shares:{joined}"
             return self._cached_get(
                 key,
                 ("trips",),
-                lambda: self._request("GET", "/api/trips", params={"share_ids": joined}),
+                lambda: self._request(
+                    "GET", "/api/trips", params={"share_ids": joined}, **extra_kw
+                ),
             )
         return self._cached_get(
-            "trips:all",
+            f"trips:{scope}:all",
             ("trips",),
-            lambda: self._request("GET", "/api/trips"),
+            lambda: self._request("GET", "/api/trips", **extra_kw),
         )
 
     def get_trip(self, trip_id: int) -> dict[str, Any]:
@@ -321,14 +422,21 @@ class ApiClient:
 
     def get_trip_by_share_id(self, share_id: str) -> dict[str, Any]:
         clean = share_id.strip()
-        return self._cached_get(
-            f"trip_share:{clean.upper()}",
+        hdrs = self._with_auth_headers()
+        extra_kw: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        res = self._cached_get(
+            f"trip_share:{self._auth_scope_key()}:{clean.upper()}",
             ("trips", f"trip_share:{clean.upper()}"),
-            lambda: self._request("GET", f"/api/trips/by-share/{clean}"),
+            lambda: self._request("GET", f"/api/trips/by-share/{clean}", **extra_kw),
         )
+        if self.auth_token:
+            self.invalidate_tags("trips")
+        return res
 
     def create_trip(self, payload: dict[str, Any]) -> dict[str, Any]:
-        created = self._request("POST", "/api/trips", json=payload)
+        hdrs = self._with_auth_headers()
+        extra_kw: dict[str, Any] = {"headers": hdrs} if hdrs else {}
+        created = self._request("POST", "/api/trips", json=payload, **extra_kw)
         self.invalidate_tags("trips")
         return created
 
@@ -593,10 +701,13 @@ class ApiClient:
         self, share_code: str, member_name: str, role: str = "メンバー"
     ) -> dict[str, Any]:
         clean_code = extract_share_id_from_input(share_code)
+        hdrs = self._with_auth_headers()
+        extra_kw: dict[str, Any] = {"headers": hdrs} if hdrs else {}
         res = self._request(
             "POST",
             "/api/trips/join",
             json={"share_code": clean_code, "member_name": member_name, "role": role},
+            **extra_kw,
         )
         tid = res.get("trip", {}).get("id") if isinstance(res, dict) else None
         if tid is not None:

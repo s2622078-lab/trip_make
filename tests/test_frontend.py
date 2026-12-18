@@ -74,6 +74,7 @@ def test_home_empty_state_buttons_and_sidebar_only_new_trip(isolated_api: TestCl
     assert at.sidebar.button[0].key == "sidebar_home_btn"
     assert [b.label for b in at.sidebar.button] == [
         "",
+        "ログイン / アカウント登録",
         "この条件で旅行を作成する",
         "計画に参加する",
     ]

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.repository import get_repository
+from backend.routers.auth import get_optional_current_user
 from backend.schemas import (
     TripCommentCreate,
     TripCommentResponse,
@@ -81,7 +83,10 @@ def _build_share_summary_text(
 
 
 @router.post("/join", response_model=TripJoinResponse)
-def join_trip(payload: TripJoinRequest):
+def join_trip(
+    payload: TripJoinRequest,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_current_user),
+):
     code = payload.share_code.strip().upper()
     member_name = payload.member_name.strip()
     if not code or not member_name:
@@ -95,6 +100,10 @@ def join_trip(payload: TripJoinRequest):
     member = repo.add_member(
         trip["id"], member_name, payload.role, ignore_existing=True
     )
+    if current_user is not None:
+        trip_code = (trip.get("share_code") or trip.get("share_id") or "").strip().upper()
+        if trip_code:
+            repo.add_user_share_codes(current_user["id"], [trip_code])
     return {"trip": trip, "member": member}
 
 
@@ -174,10 +183,6 @@ def update_member(trip_id: int, member_id: int, payload: TripMemberUpdate):
     return repo.update_member(member_id, new_name, new_role)
 
 
-@router.delete(
-    "/{trip_id}/members/{member_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 @router.patch(
     "/{trip_id}/members/{member_id}/plan",
     response_model=TripMemberResponse,
@@ -198,6 +203,12 @@ def update_member_plan(trip_id: int, member_id: int, payload: TripMemberPlanUpda
         except Exception:
             updated["flight_search_results"] = None
     return updated
+
+
+@router.delete(
+    "/{trip_id}/members/{member_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
 def delete_member(trip_id: int, member_id: int):
     repo = get_repository()
     _get_trip_or_404(repo, trip_id)

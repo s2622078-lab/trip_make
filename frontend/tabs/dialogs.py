@@ -113,3 +113,101 @@ def open_photo_preview_dialog(
         caption=f"{photo.get('original_filename', '')}（{day_lbl} | {loc_lbl}）",
         use_container_width=True,
     )
+
+
+@st.dialog("ログイン / アカウント登録")
+def open_auth_dialog(
+    client: ApiClient,
+    on_authenticated: Callable[[dict[str, Any]], None],
+) -> None:
+    """Show a modal dialog for logging in or registering a new account to save trip plans."""
+    st.caption(
+        "ログインすると旅行計画がアカウントに自動保存され、URLをコピーしなくても別のブラウザやPCからいつでも開けます。"
+        "現在開いている旅行計画も自動でアカウントに引き継がれます。"
+    )
+    claim_codes = list(st.session_state.get("known_share_ids", []))
+    tab_login, tab_register = st.tabs(["ログイン", "新規登録"])
+
+    with tab_login:
+        with st.form("auth_modal_login_form"):
+            login_id = st.text_input(
+                "ユーザーID",
+                placeholder="登録したユーザーIDを入力",
+                key="auth_login_username",
+            )
+            login_pw = st.text_input(
+                "パスワード",
+                type="password",
+                placeholder="パスワードを入力",
+                key="auth_login_password",
+            )
+            login_submitted = st.form_submit_button(
+                "ログインする",
+                type="primary",
+                use_container_width=True,
+            )
+            if login_submitted:
+                if not login_id.strip() or not login_pw:
+                    st.error("ユーザーIDとパスワードを入力してください。")
+                else:
+                    try:
+                        res = client.login(
+                            username=login_id.strip(),
+                            password=login_pw,
+                            claim_share_codes=claim_codes,
+                        )
+                        on_authenticated(res)
+                    except ApiClientError as exc:
+                        st.error(str(exc))
+
+    with tab_register:
+        default_disp = st.session_state.get("current_member_name", "")
+        if default_disp == "自分":
+            default_disp = ""
+        with st.form("auth_modal_register_form"):
+            reg_id = st.text_input(
+                "ユーザーID（2文字以上・空白なし）",
+                placeholder="例: taro_2026",
+                key="auth_reg_username",
+            )
+            reg_disp = st.text_input(
+                "表示名（メンバー名・任意）",
+                value=default_disp,
+                placeholder="例: たろう（未入力ならユーザーIDを使います）",
+                key="auth_reg_display_name",
+            )
+            reg_pw = st.text_input(
+                "パスワード（4文字以上）",
+                type="password",
+                placeholder="4文字以上で入力",
+                key="auth_reg_password",
+            )
+            reg_pw_confirm = st.text_input(
+                "パスワード（確認）",
+                type="password",
+                placeholder="もう一度同じパスワードを入力",
+                key="auth_reg_password_confirm",
+            )
+            reg_submitted = st.form_submit_button(
+                "アカウントを作成して保存する",
+                type="primary",
+                use_container_width=True,
+            )
+            if reg_submitted:
+                if not reg_id.strip():
+                    st.error("ユーザーIDを入力してください。")
+                elif len(reg_pw) < 4:
+                    st.error("パスワードは4文字以上で入力してください。")
+                elif reg_pw != reg_pw_confirm:
+                    st.error("確認用パスワードが一致しません。")
+                else:
+                    try:
+                        res = client.register(
+                            username=reg_id.strip(),
+                            password=reg_pw,
+                            display_name=reg_disp.strip(),
+                            claim_share_codes=claim_codes,
+                        )
+                        on_authenticated(res)
+                    except ApiClientError as exc:
+                        st.error(str(exc))
