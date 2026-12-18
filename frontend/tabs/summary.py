@@ -32,9 +32,9 @@ TEMPLATE_OPTIONS = {
 }
 
 BORDER_SIZE_OPTIONS = {
-    "thin": "細め (8px)",
-    "medium": "標準 (32px)",
-    "thick": "太め (48px)",
+    "thin": "細め (16px)",
+    "medium": "標準 (80px)",
+    "thick": "太め (160px)",
 }
 
 
