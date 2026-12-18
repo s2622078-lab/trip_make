@@ -1066,10 +1066,29 @@ def render_itinerary_tab(
                     total_days=total_days,
                 )
     else:
-        for start_idx in range(1, total_days + 1, 3):
-            chunk = list(range(start_idx, min(start_idx + 3, total_days + 1)))
-            cols = st.columns(len(chunk))
-            for col, d_num in zip(cols, chunk):
+        st.markdown(
+            f"""
+            <style>
+            .st-key-itinerary_hscroll_{trip_id} [data-testid="stHorizontalBlock"] {{
+                display: flex !important;
+                flex-wrap: nowrap !important;
+                overflow-x: auto !important;
+                gap: 1rem !important;
+                padding-bottom: 0.75rem !important;
+                align-items: flex-start !important;
+            }}
+            .st-key-itinerary_hscroll_{trip_id} [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
+                flex: 0 0 320px !important;
+                min-width: 320px !important;
+                max-width: 360px !important;
+            }}
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.container(key=f"itinerary_hscroll_{trip_id}"):
+            cols = st.columns(total_days)
+            for col, d_num in zip(cols, range(1, total_days + 1)):
                 with col:
                     _render_day_column(
                         client=client,
