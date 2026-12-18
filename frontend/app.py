@@ -1520,7 +1520,10 @@ def main() -> None:
                 st.session_state["selected_trip_id"] = trip["id"]
                 _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
             else:
-                trip = _ensure_default_trip(client)
+                _render_back_home_bar("計画", key_suffix="plan_empty")
+                st.info("まだ旅行計画がありません。ホーム画面の「新しい旅行を作る」または左サイドバーの「新しい旅行を設定」から作成してください。")
+                _render_create_trip_form(client, "plan_empty")
+                return
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         render_plan_page(client, trip, on_navigate=_navigate_to)
         _render_plan_route_map(trip)
@@ -1532,7 +1535,10 @@ def main() -> None:
                 st.session_state["selected_trip_id"] = trip["id"]
                 _sync_query_params(trip_map, is_cloud_mode=is_isolated_mode)
             else:
-                trip = _ensure_default_trip(client)
+                _render_back_home_bar("Wish", key_suffix="wishlist")
+                st.info("まだ旅行計画がありません。ホーム画面の「新しい旅行を作る」または左サイドバーの「新しい旅行を設定」から作成してください。")
+                _render_create_trip_form(client, "wish_empty")
+                return
         _render_trip_hero(trip, _get_trip_members_safe(client, trip["id"]))
         _render_back_home_bar("Wish", key_suffix="wishlist")
         render_wishlist_tab(client, trip, on_navigate=_navigate_to)
