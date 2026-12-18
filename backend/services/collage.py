@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import colorsys
 import math
 from datetime import date
 from io import BytesIO
@@ -256,48 +257,119 @@ def _extract_palette(images: list[Image.Image], count: int = 5) -> list[tuple[in
     return picked[:count]
 
 
-def _paste_rounded_with_shadow(
+def _pick_photo_frame_color(
+    img: Image.Image, bg_rgb: tuple[int, int, int]
+) -> tuple[int, int, int]:
+    """Extract a representative color from a single photo and ensure contrast against bg_rgb."""
+    candidates = _extract_palette([img], count=2)
+    base = candidates[0]
+
+    def _dist_sq(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+
+    if (
+        len(candidates) > 1
+        and _dist_sq(base, bg_rgb) < 2200
+        and _dist_sq(candidates[1], bg_rgb) > _dist_sq(base, bg_rgb) * 1.6
+    ):
+        base = candidates[1]
+
+    r, g, b = (c / 255.0 for c in base)
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    if s > 0.05:
+        s = min(0.85, s * 1.08 + 0.04)
+
+    bg_lum = (0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]) / 255.0
+    if _dist_sq(base, bg_rgb) < 2800:
+        l = min(0.92, l + 0.20) if bg_lum < 0.55 else max(0.14, l - 0.20)
+
+    nr, ng, nb = colorsys.hls_to_rgb(h, l, s)
+    return (int(round(nr * 255)), int(round(ng * 255)), int(round(nb * 255)))
+
+
+def _apply_block_drop_shadow(
     canvas: Image.Image,
-    img: Image.Image,
-    box: tuple[int, int, int, int],
+    x: int,
+    y: int,
+    w: int,
+    h: int,
     *,
-    border_px: int = 10,
-    radius: int = 14,
-    shadow_alpha: int = 58,
+    shadow_alpha: int = 72,
 ) -> None:
-    """Paste a photo with thin white border, rounded corners, and soft drop shadow."""
-    x, y, w, h = box
-    photo_w = max(20, w - border_px * 2)
-    photo_h = max(20, h - border_px * 2)
-    fitted = ImageOps.fit(img, (photo_w, photo_h), method=Image.Resampling.LANCZOS)
-
-    # Create white card frame with rounded corners
-    card = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    card_draw = ImageDraw.Draw(card)
-    card_draw.rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=(255, 255, 255, 255))
-
-    inner_radius = max(4, radius - 4)
-    photo_mask = Image.new("L", (photo_w, photo_h), 0)
-    ImageDraw.Draw(photo_mask).rounded_rectangle(
-        [0, 0, photo_w - 1, photo_h - 1], radius=inner_radius, fill=255
-    )
-    card.paste(fitted.convert("RGBA"), (border_px, border_px), photo_mask)
-
-    # Soft Gaussian drop shadow on RGBA canvas
-    pad = 24
+    """Cast a crisp rectangular Gaussian drop shadow behind a unified collage block."""
+    pad = 36
     shadow = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
     shadow_draw = ImageDraw.Draw(shadow)
-    shadow_draw.rounded_rectangle(
-        [pad, pad + 6, pad + w - 1, pad + h + 5],
-        radius=radius,
+    shadow_draw.rectangle(
+        [pad, pad + 10, pad + w - 1, pad + h + 9],
         fill=(0, 0, 0, shadow_alpha),
     )
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=10))
-
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=14))
     canvas_rgba = canvas.convert("RGBA")
     canvas_rgba.alpha_composite(shadow, dest=(x - pad, y - pad))
-    canvas_rgba.alpha_composite(card, dest=(x, y))
     canvas.paste(canvas_rgba.convert("RGB"))
+
+
+def _partition_mosaic(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    count: int,
+    depth: int = 0,
+) -> list[tuple[int, int, int, int]]:
+    """Recursively partition (x0, y0, x1, y1) into `count` asymmetric gapless boxes."""
+    if count <= 1:
+        return [(x0, y0, x1, y1)]
+
+    w = x1 - x0
+    h = y1 - y0
+
+    if w > int(h * 1.18):
+        split_horizontal = True
+    elif h > int(w * 1.22):
+        split_horizontal = False
+    else:
+        split_horizontal = depth % 2 == 1
+
+    if count == 2:
+        k1, k2 = 1, 1
+        ratio = 0.62 if depth % 2 == 0 else 0.38
+    elif count == 3:
+        k1, k2 = 1, 2
+        ratio = 0.56 if depth % 2 == 0 else 0.42
+    elif count == 4:
+        k1, k2 = (2, 2) if depth == 0 else (1, 3)
+        ratio = 0.55 if k1 == 2 else 0.44
+    elif count == 5:
+        k1, k2 = 2, 3
+        ratio = 0.46 if split_horizontal else 0.54
+    elif count == 6:
+        k1, k2 = 2, 4
+        ratio = 0.44
+    else:
+        weights = (0.37, 0.62, 0.41, 0.59)
+        target_w = weights[depth % len(weights)]
+        k1 = max(1, min(count - 1, round(count * target_w)))
+        k2 = count - k1
+        nudge = 0.04 if depth % 2 == 0 else -0.04
+        ratio = max(0.32, min(0.68, k1 / count + nudge))
+
+    # Stagger child depths (+1 vs +2) so adjacent branches never mirror identical seams
+    if split_horizontal:
+        min_side = min(40, max(12, w // 4))
+        cut_x = x0 + int(round(w * ratio))
+        cut_x = max(x0 + min_side, min(x1 - min_side, cut_x))
+        return _partition_mosaic(x0, y0, cut_x, y1, k1, depth + 1) + _partition_mosaic(
+            cut_x, y0, x1, y1, k2, depth + 2
+        )
+
+    min_side = min(40, max(12, h // 4))
+    cut_y = y0 + int(round(h * ratio))
+    cut_y = max(y0 + min_side, min(y1 - min_side, cut_y))
+    return _partition_mosaic(x0, y0, x1, cut_y, k1, depth + 1) + _partition_mosaic(
+        x0, cut_y, x1, y1, k2, depth + 2
+    )
 
 
 def _compute_row_rects(
@@ -462,33 +534,44 @@ def _build_aura_gradient(
 def _render_gradient(images: list[Image.Image], *, date_text: str) -> Image.Image:
     width, height = 1200, 1600
     palette = _extract_palette(images, count=4)
-    canvas = _build_aura_gradient(width, height, palette)
+    grad_bg = _build_aura_gradient(width, height, palette)
+    canvas = grad_bg.copy()
     draw = ImageDraw.Draw(canvas)
 
-    margin_x = 96
-    top_margin = 104
-    gap = 26
-    bottom_reserve = 170
-    area_w = width - margin_x * 2
-    area_h = height - top_margin - bottom_reserve
+    # Wide outer margins keep aura gradient visible; central block packs all photos gaplessly
+    margin_x = 100
+    top_margin = 108
+    bottom_reserve = 252
+    area_w = width - margin_x * 2  # 1000px
+    area_h = height - top_margin - bottom_reserve  # 1240px
 
-    rects = _compute_row_rects(
-        len(images), margin_x, top_margin, area_w, area_h, gap
+    _apply_block_drop_shadow(
+        canvas, margin_x, top_margin, area_w, area_h, shadow_alpha=72
     )
-    for img, box in zip(images, rects):
-        _paste_rounded_with_shadow(
-            canvas,
-            img,
-            box,
-            border_px=10,
-            radius=16,
-            shadow_alpha=62,
-        )
+
+    boxes = _partition_mosaic(
+        margin_x, top_margin, margin_x + area_w, top_margin + area_h, len(images)
+    )
+    for img, (x0, y0, x1, y1) in zip(images, boxes):
+        tile_w = x1 - x0
+        tile_h = y1 - y0
+        bg_patch = np.asarray(grad_bg.crop((x0, y0, x1, y1)), dtype=np.float32)
+        bg_mean = bg_patch.mean(axis=(0, 1))
+        bg_rgb = (int(bg_mean[0]), int(bg_mean[1]), int(bg_mean[2]))
+        frame_color = _pick_photo_frame_color(img, bg_rgb)
+
+        border_px = min(11, max(4, min(tile_w, tile_h) // 10))
+        photo_w = max(8, tile_w - border_px * 2)
+        photo_h = max(8, tile_h - border_px * 2)
+        fitted = ImageOps.fit(img, (photo_w, photo_h), method=Image.Resampling.LANCZOS)
+
+        tile = Image.new("RGB", (tile_w, tile_h), frame_color)
+        tile.paste(fitted, (border_px, border_px))
+        canvas.paste(tile, (x0, y0))
 
     clean_date = date_text.strip()
     if clean_date:
-        # Compute average luminance in the bottom band to pick crisp high-contrast ink
-        bottom_strip = np.asarray(canvas.crop((0, height - 140, width, height)), dtype=np.float32)
+        bottom_strip = np.asarray(canvas.crop((0, height - 160, width, height)), dtype=np.float32)
         mean_rgb = bottom_strip.mean(axis=(0, 1))
         lum = 0.299 * mean_rgb[0] + 0.587 * mean_rgb[1] + 0.114 * mean_rgb[2]
         text_color = (24, 24, 27) if lum > 170 else (255, 255, 255)
@@ -497,7 +580,7 @@ def _render_gradient(images: list[Image.Image], *, date_text: str) -> Image.Imag
         _draw_wrapped_text(
             draw,
             margin_x,
-            height - 102,
+            height - 130,
             area_w,
             clean_date,
             date_font,
@@ -1072,7 +1155,7 @@ def generate_collage(
     del title, subtitle, theme  # Kept in signature only for backwards call compatibility
     limits: dict[str, int | None] = {
         "poster": 9,
-        "gradient": 6,
+        "gradient": None,
         "newspaper": 5,
         "black_grid": None,
     }
