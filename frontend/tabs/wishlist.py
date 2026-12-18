@@ -112,8 +112,9 @@ def render_wishlist_tab(
         st.markdown("#### SNS動画・投稿をそのまま保存")
         share_text = st.text_area(
             "X (Twitter) / Instagram / TikTok / Googleマップの「リンクをコピー」または投稿テキストを貼り付け",
-            placeholder="例: https://x.com/... または https://www.instagram.com/reel/... （投稿文から店名・住所を自動抽出）",
+            placeholder="例: https://x.com/... または https://www.instagram.com/reel/... （投稿文から店名・住所を自動抽出・最大2,200文字）",
             height=80,
+            max_chars=2200,
             key=f"wish_share_input_{trip_id}",
         )
         sc1, sc2, sc3 = st.columns([1.2, 1.2, 1.6])
@@ -145,9 +146,9 @@ def render_wishlist_tab(
                         memo_parts.append(quick_note.strip())
                     raw_clean = share_text.replace(spot_url, "").strip()
                     if raw_clean and raw_clean != spot_name:
-                        memo_parts.append(f"引用: {raw_clean[:80]}")
+                        memo_parts.append(f"引用: {raw_clean[:2200]}")
                     elif parsed.get("post_text"):
-                        memo_parts.append(f"投稿: {parsed['post_text'][:100]}")
+                        memo_parts.append(f"投稿: {parsed['post_text'][:2200]}")
 
                     st.session_state[f"wish_pending_save_{trip_id}"] = {
                         "name": spot_name,

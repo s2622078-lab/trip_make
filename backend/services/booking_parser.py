@@ -171,6 +171,6 @@ def parse_wish_share_text(text: str, *, transport=None) -> dict:
         "area": area,
         "address": entities["address"],
         "shop_name": entities["shop_name"] or name,
-        "post_text": fetched_post[:300] if fetched_post else remainder[:300],
+        "post_text": fetched_post[:2200] if fetched_post else remainder[:2200],
         "source_platform": platform,
     }
