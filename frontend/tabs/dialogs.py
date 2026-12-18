@@ -211,3 +211,48 @@ def open_auth_dialog(
                         on_authenticated(res)
                     except ApiClientError as exc:
                         st.error(str(exc))
+
+
+@st.dialog("アカウント消去の確認")
+def open_delete_account_dialog(
+    client: ApiClient,
+    auth_user: dict[str, Any],
+    on_deleted: Callable[[], None],
+) -> None:
+    """Show a password-confirmed modal dialog before permanently deleting an account."""
+    username = auth_user.get("username") or ""
+    display_name = auth_user.get("display_name") or username
+    st.warning(
+        f"アカウント「{display_name}（ID: {username}）」を消去すると、ログイン情報とアカウントへの旅行計画の紐付けが削除され、元に戻せません。"
+    )
+    st.caption(
+        "共有中の旅行計画データ自体は削除されないため、参加コードを知っている他メンバーは引き続き閲覧できます。"
+    )
+    with st.form("delete_account_confirm_form"):
+        pw = st.text_input(
+            "確認のため現在のパスワードを入力してください",
+            type="password",
+            placeholder="現在のパスワード",
+            key="delete_account_password",
+        )
+        c_yes, c_no = st.columns(2)
+        confirm_clicked = c_yes.form_submit_button(
+            "はい、アカウントを消去する",
+            type="primary",
+            use_container_width=True,
+        )
+        cancel_clicked = c_no.form_submit_button(
+            "キャンセル",
+            use_container_width=True,
+        )
+        if cancel_clicked:
+            st.rerun()
+        if confirm_clicked:
+            if not pw:
+                st.error("パスワードを入力してください。")
+            else:
+                try:
+                    client.delete_account(pw)
+                    on_deleted()
+                except ApiClientError as exc:
+                    st.error(str(exc))

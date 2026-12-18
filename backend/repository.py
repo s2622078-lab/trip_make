@@ -957,6 +957,16 @@ class SqliteRepository:
         with db_session() as conn:
             conn.execute("DELETE FROM app_sessions WHERE token_hash = ?", (token_hash,))
 
+    def delete_user(
+        self, user_id: int | str, token_hash: str | None = None
+    ) -> None:
+        del token_hash
+        with db_session() as conn:
+            uid = int(user_id)
+            conn.execute("DELETE FROM app_sessions WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM user_trips WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM app_users WHERE id = ?", (uid,))
+
     def list_user_share_codes(self, user_id: int | str) -> list[str]:
         with db_session() as conn:
             rows = conn.execute(
@@ -1931,6 +1941,25 @@ class SupabaseRepository:
             if not self._is_missing_auth_table_error(exc):
                 raise
             self._delete_storage_object(self._session_storage_key(token_hash))
+
+    def delete_user(
+        self, user_id: int | str, token_hash: str | None = None
+    ) -> None:
+        if isinstance(user_id, str) and user_id.startswith("sb_u:"):
+            ukey = user_id[5:]
+            self._delete_storage_object(self._user_storage_key(ukey))
+            if token_hash:
+                self._delete_storage_object(self._session_storage_key(token_hash))
+            return
+        try:
+            self._rest("DELETE", "app_sessions", params={"user_id": f"eq.{user_id}"})
+            self._rest("DELETE", "user_trips", params={"user_id": f"eq.{user_id}"})
+            self._rest("DELETE", "app_users", params={"id": f"eq.{user_id}"})
+        except StorageRepositoryError as exc:
+            if not self._is_missing_auth_table_error(exc):
+                raise
+            if token_hash:
+                self._delete_storage_object(self._session_storage_key(token_hash))
 
     def list_user_share_codes(self, user_id: int | str) -> list[str]:
         raw_codes: list[str] = []

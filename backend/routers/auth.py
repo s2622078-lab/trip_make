@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from backend.repository import get_repository
 from backend.schemas import (
     AuthClaimTripsRequest,
+    AuthDeleteAccountRequest,
     AuthLoginRequest,
     AuthMeResponse,
     AuthRegisterRequest,
@@ -167,3 +168,24 @@ def claim_user_trips(
         user=_to_user_response(current_user),
         share_codes=saved_codes,
     )
+
+
+@router.post("/delete-account", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    payload: AuthDeleteAccountRequest,
+    authorization: Optional[str] = Header(default=None),
+    current_user: dict[str, Any] = Depends(get_required_current_user),
+):
+    repo = get_repository()
+    full_user = repo.get_user_by_id(current_user["id"])
+    if not full_user or not verify_password(
+        payload.password, full_user.get("password_hash", "")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="パスワードが正しくありません。",
+        )
+    token = extract_bearer_token(authorization)
+    token_hash = hash_session_token(token) if token else None
+    repo.delete_user(current_user["id"], token_hash=token_hash)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

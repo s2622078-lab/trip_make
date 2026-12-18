@@ -36,6 +36,7 @@ from frontend.api_client import (  # noqa: E402
 )
 from frontend.tabs.dialogs import (  # noqa: E402
     open_auth_dialog,
+    open_delete_account_dialog,
     open_photo_preview_dialog,
 )
 from frontend.tabs.itinerary import (  # noqa: E402
@@ -692,14 +693,13 @@ def _apply_authenticated_session(
     st.rerun()
 
 
-def _perform_logout(client: ApiClient, cookie_manager: Any | None) -> None:
-    """Log out the current account, clear local trip access state, and rerun."""
-    try:
-        client.logout()
-    except ApiClientError:
-        client.set_auth_token(None)
-        client.invalidate_all(keep_static=True)
-
+def _clear_local_auth_state(
+    client: ApiClient,
+    toast_message: str,
+) -> None:
+    """Clear local session auth state, query params, and trigger cookie cleanup on rerun."""
+    client.set_auth_token(None)
+    client.invalidate_all(keep_static=True)
     st.session_state.pop("auth_token", None)
     st.session_state.pop("auth_user", None)
     st.session_state.pop("_verified_auth_token", None)
@@ -715,8 +715,18 @@ def _perform_logout(client: ApiClient, cookie_manager: Any | None) -> None:
         st.query_params.pop(qp_key, None)
 
     st.session_state.pop("_synced_cookie_state", None)
-    st.toast("ログアウトしました。")
+    st.toast(toast_message)
     st.rerun()
+
+
+def _perform_logout(client: ApiClient, cookie_manager: Any | None) -> None:
+    """Log out the current account, clear local trip access state, and rerun."""
+    del cookie_manager
+    try:
+        client.logout()
+    except ApiClientError:
+        pass
+    _clear_local_auth_state(client, "ログアウトしました。")
 
 
 def _register_known_share_id(share_id: str | None) -> None:
@@ -1186,6 +1196,18 @@ def main() -> None:
                 use_container_width=True,
             ):
                 _perform_logout(client, cookie_manager)
+            if st.button(
+                "アカウントを消去",
+                key="sidebar_delete_account_btn",
+                use_container_width=True,
+            ):
+                open_delete_account_dialog(
+                    client,
+                    auth_user,
+                    on_deleted=lambda: _clear_local_auth_state(
+                        client, "アカウントを消去しました。"
+                    ),
+                )
         else:
             st.caption(f"ログイン中: {st.session_state.get('current_member_name', '自分')}")
             if st.button(

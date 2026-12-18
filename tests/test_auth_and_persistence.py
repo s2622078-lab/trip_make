@@ -336,3 +336,79 @@ def test_frontend_signup_claims_guest_trip_logout_hides_and_login_on_new_device_
     pc2_sidebar_btns = [b.label for b in pc2.sidebar.button]
     assert any("金沢" in lbl for lbl in pc2_sidebar_btns)
     assert any("屋久島" in lbl for lbl in pc2_sidebar_btns)
+
+    # 7. Delete account from sidebar confirmation dialog (wrong password fails, correct password succeeds)
+    pc2.sidebar.button(key="sidebar_delete_account_btn").click().run()
+    assert not pc2.exception
+    pc2.text_input(key="delete_account_password").input("wrongpass")
+    [b for b in pc2.button if b.label == "はい、アカウントを消去する"][0].click().run()
+    assert not pc2.exception
+    assert len(pc2.error) >= 1
+    assert pc2.session_state["auth_user"]["username"] == "yama_user"
+
+    pc2.text_input(key="delete_account_password").input("pass1234")
+    [b for b in pc2.button if b.label == "はい、アカウントを消去する"][0].click().run()
+    assert not pc2.exception
+    assert "auth_user" not in pc2.session_state
+    assert "selected_trip_id" not in pc2.session_state
+    assert not any("金沢" in b.label or "屋久島" in b.label for b in pc2.sidebar.button)
+
+    # Re-login with deleted account fails
+    with TestClient(app) as tc:
+        relogin = tc.post(
+            "/api/auth/login",
+            json={"username": "yama_user", "password": "pass1234"},
+        )
+        assert relogin.status_code == 401
+
+
+def test_delete_account_api_and_supabase_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRIP_MAKE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+    init_db()
+
+    with TestClient(app) as tc:
+        reg = tc.post(
+            "/api/auth/register",
+            json={"username": "del_me", "password": "pw1234", "display_name": "消去テスト"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['token']}"}
+
+        # Wrong password -> 401
+        bad = tc.post("/api/auth/delete-account", headers=headers, json={"password": "nope"})
+        assert bad.status_code == 401
+        assert tc.get("/api/auth/me", headers=headers).status_code == 200
+
+        # Correct password -> 204, session & user gone, username reusable
+        ok = tc.post("/api/auth/delete-account", headers=headers, json={"password": "pw1234"})
+        assert ok.status_code == 204
+        assert tc.get("/api/auth/me", headers=headers).status_code == 401
+        assert (
+            tc.post("/api/auth/login", json={"username": "del_me", "password": "pw1234"}).status_code
+            == 401
+        )
+        re_reg = tc.post(
+            "/api/auth/register",
+            json={"username": "del_me", "password": "newpassword"},
+        )
+        assert re_reg.status_code == 201
+
+    # Supabase PostgREST table mode deletion
+    settings = SupabaseSettings(
+        url="https://example.supabase.co",
+        key="test-key",
+        storage_bucket="trip-photos",
+        app_public_url="https://yurutabi.streamlit.app",
+    )
+    fake_sb = FakeSupabaseBackend()
+    sb_repo = SupabaseRepository(
+        settings=settings, transport=httpx.MockTransport(fake_sb.handler)
+    )
+    u = sb_repo.create_user("sb_del", "sb_del", "SB消去", "hash_x")
+    sb_repo.create_session(u["id"], "sb_tok_hash", "2099-01-01T00:00:00+00:00")
+    sb_repo.delete_user(u["id"], token_hash="sb_tok_hash")
+    assert sb_repo.get_user_by_username_key("sb_del") is None
+    assert sb_repo.get_user_by_session_token_hash("sb_tok_hash") is None
