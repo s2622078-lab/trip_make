@@ -94,6 +94,10 @@ st.markdown(
         color: #334155;
         font-size: 14px;
       }
+      [data-testid="stHeaderActionElements"] {
+        display: none !important;
+      }
+
     </style>
     """,
     unsafe_allow_html=True,
@@ -342,7 +346,6 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
     """ゆるいボードの「行きたい場所・やること」を日ごとに色分けして地図にプロットする."""
     st.divider()
     st.subheader("日別 行きたい場所マップ")
-    st.caption("上のボードの「行きたい場所・やること」に入れた場所が、日ごとに自動で地図に出ます。")
 
     token = get_mapbox_key()
     if not token:
@@ -377,7 +380,7 @@ def _render_day_spots_map(client: ApiClient, trip: dict[str, Any]) -> None:
         )
 
     if not by_day:
-        st.caption("ボードの「行きたい場所・やること」に場所を追加すると、ここに地図が表示されます。")
+        st.caption("ボードの「行きたい場所・やること」に場所を追加してください。")
         return
 
     # --- 表示する日の選択（場所がある日だけ）---
@@ -868,17 +871,17 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
         destination = c2.text_input("目的地", placeholder="例: 京都")
 
         d1, d2 = st.columns(2)
-        start_w = d1.date_input("出発可能期間（開始）", value=today + timedelta(days=14))
-        end_w = d2.date_input("出発可能期間（終了）", value=today + timedelta(days=28))
+        start_w = d1.date_input("出発可能期間", value=today + timedelta(days=14))
+        end_w = d2.date_input("出発可能期間", value=today + timedelta(days=28))
 
         n1, n2 = st.columns(2)
         nights = n1.number_input("泊数", min_value=1, max_value=60, value=2)
         budget = n2.number_input("総予算 (円)", min_value=0, step=5000, value=50000)
 
-        use_must = st.checkbox("絶対にいたい日を指定する（ライブやイベント日など）", value=False)
+        use_must = st.checkbox("絶対にいたい日を指定する", value=False)
         must_date = st.date_input("絶対にいたい日", value=today + timedelta(days=18))
         members_raw = st.text_input(
-            "一緒に参加するメンバー（カンマ区切り・任意）",
+            "一緒に参加するメンバー（カンマ区切り）",
             placeholder="例: たろう, はなこ",
         )
 
