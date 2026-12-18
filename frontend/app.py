@@ -849,7 +849,7 @@ def _ensure_default_trip(client: ApiClient) -> dict[str, Any]:
 def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
     today = date.today()
     with st.form(f"{key_prefix}_trip_form"):
-        title = st.text_input("旅行タイトル（未記入でもOK）", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
+        title = st.text_input("旅行タイトル*", placeholder="例: 秋の京都ゆる旅 / 沖縄ライブ遠征")
         c1, c2 = st.columns(2)
         origin = c1.text_input("出発地", placeholder="例: 東京")
         destination = c2.text_input("目的地", placeholder="例: 京都")
@@ -871,19 +871,20 @@ def _render_create_trip_form(client: ApiClient, key_prefix: str) -> None:
 
         submitted = st.form_submit_button("この条件で旅行を作成する", type="primary", use_container_width=True)
         if submitted:
+            clean_title = title.strip()
+            if not clean_title:
+                st.error("旅行タイトルを入力してください。")
+                return
             if end_w < start_w:
                 st.error("終了日は開始日以降にしてください。")
                 return
             if use_must and not (start_w <= must_date <= end_w):
                 st.error("絶対にいたい日は出発可能期間内に設定してください。")
                 return
-            auto_title = title.strip() or (
-                f"{destination.strip()}ゆる旅" if destination.strip() else "マイゆる旅"
-            )
             try:
                 created = client.create_trip(
                     {
-                        "title": auto_title,
+                        "title": clean_title,
                         "origin": origin.strip(),
                         "destination": destination.strip(),
                         "start_window": start_w.isoformat(),

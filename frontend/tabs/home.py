@@ -105,8 +105,7 @@ def render_home_header(
             <p class="tm-page-subtitle">安さ優先・時間軸なしのゆるい旅行計画</p>
           </div>
           <div class="tm-page-stats">
-            {account_badge_html}
-            <span class="tm-header-stat">旅行 <strong>{len(trips)}</strong>件</span>
+            {account_badge_html}<span class="tm-header-stat">旅行 <strong>{len(trips)}</strong>件</span>
             <span class="tm-header-stat">訪問都道府県 <strong>{len(visited_codes)}</strong> / 47</span>
           </div>
         </div>
